@@ -6,7 +6,7 @@ license: MIT
 
 # LLM-Wikitila: fast, evidence-backed search and local graph
 
-Tools: `wikitila.py` (search/build/coverage/status/manifest/check/lint/eval/embed), `wikitila_graph.py` (local Graphify extraction), `validate_catalog.py` (validation). Docs: `docs/` (German + English). Agent rules: `AGENTS.md` / `docs/agentic-setup.en.md`.
+Tools: `wikitila.py` (init/build/search/coverage/status/manifest/check/lint/doctor/eval/embed), `wikitila_graph.py` (Graphify extraction, Ollama or OpenAI-compatible, `migrate-cache`), `validate_catalog.py` (validation, split, sweep). Docs: `docs/` (German + English). Agent rules: `AGENTS.md` / `docs/agentic-setup.en.md`.
 
 ## When to load
 
@@ -18,10 +18,12 @@ Tools: `wikitila.py` (search/build/coverage/status/manifest/check/lint/eval/embe
 
 0. **Search what exists before building.** Before any graph run over 5 minutes, state the duration, benefit, and expected gain (≈0.3 documents/s) and make clear: search works without the graph.
 1. Create/extend `.graphifyignore` before building anything (third-party code, copies, `node_modules`, `*.js`).
-2. `./install.sh <target-folder>` (idempotent), then `wikitila.py --root <folder> build` and test `search`.
+2. `./install.sh <target-folder>` or `wikitila.py --root <folder> init` (idempotent; under Windows `wikitila.cmd`), then test `search`. Hidden folders are outside the index by default — ask whether a hidden generator folder must stay searchable (`[corpus] include_hidden`) or should move to a visible place.
 3. Fill `authority_register.json` — only then do `kanonisch`/`überholt durch`/`veraltet` take effect.
-4. Graph (optional): `wikitila_graph.py run --model maternion/ling-3.0-tiny:8b --workers 2` (exits 1 if documents failed — the first cause is printed, details in `graphify-out/wikitila_run.log`), then `build`, then `wikitila.py build`. After an upgrade from an older cache (backslash paths, `concept` nodes): `wikitila_graph.py migrate-cache` reports, `--write` rewrites; then `build` again.
-5. **Acceptance via a self-authored catalog** (JSONL, ~50 cases), measured with `validate_catalog.py` on three levels. Schema and procedure: `references/catalog-validation.md`.
+4. Graph (optional): `wikitila_graph.py run --model maternion/ling-3.0-tiny:8b --workers 2` (exits 1 if documents failed — the first cause is printed, details in `graphify-out/wikitila_run.log` and `wikitila_run_summary.json`), then `build`, then `wikitila.py build`. Prove it: `status` shows entity assignments > 0 and no graph note. After an upgrade from an older cache (backslash paths, `concept` nodes): `wikitila_graph.py migrate-cache` reports, `--write` rewrites; then `build` again.
+   Without a GPU: `--backend openai --url <base-url> --model <model>` — only with the owner’s explicit approval via `--allow-cloud` (the head of every document leaves the machine). Use `--dry-run` to show the plan first; switch reasoning off with `--extra-json '{"thinking": {"type": "disabled"}}'`.
+5. **Acceptance via a self-authored catalog** (JSONL, ~50 cases), split with `validate_catalog.py --split` into calibration and holdout, measured on the calibration part with `--explain`. Targets belong to the vault: first measurement = baseline, gate with `--min-r10`/`--min-mrr`. Schema and procedure: `references/catalog-validation.md`.
+6. Finish with `doctor`: no `BEFUND` (exit 0). Read the notes — hidden files, register paths, graph divergence.
 
 ## Lessons (measured)
 
@@ -29,6 +31,12 @@ Tools: `wikitila.py` (search/build/coverage/status/manifest/check/lint/eval/embe
 - **Small models mis-assign relation types:** entities are usable; relations only as `related_to`, `INFERRED`, 0.5.
 - **Exit code 2 means operator error, not an answer:** missing/empty index, broken `wikitila.toml`, a question without search terms (empty or stop words only). Run `build` / fix the file / rephrase; never report `nicht_belegt` in that case. Register problems arrive as `warnings` — mention them, canonical/superseded flags may be missing.
 - **Ollama processes requests sequentially:** more than 2 workers speed nothing up. `think: false` + JSON schema (`format`).
+- **`belegt` means "a hit matches one term", not "the question is answered":** search joins terms with OR and finds something for almost every question (10 of 10 negatives in a partner vault). Read `unmatched_terms`, `top1_missing_terms`, `term_coverage`. The opt-in gate rule (`[rank] abstain_min_len`) changes that only after measurement: `--sweep-gate` on calibration, confirm on holdout. Length 5 produced a false abstention on the demo corpus; length 7 none.
+- **`check` exits 1 on drift since 0.5.0** (before: 0 and text only). `check --json` has the lists. Scripts that expect 0 need `|| true`.
+- **Thresholds chosen on the measured catalog prove nothing:** the partner’s gate thresholds were picked on the same 74 cases they were measured on (4 of 10 negatives, 0 false abstentions — an upper bound). Split first.
+- **Reasoning models deliver no JSON:** the token budget goes into reasoning. Switch it off (`--extra-json`); observed in a partner installation: empty answers without, 0 errors on 740 documents with `thinking: disabled` (one provider, one run).
+- **A read error is not a deletion:** unreadable files keep their last index state and are reported (`unreadable`, warning in `search`); fix the cause, then `build`.
+- **Cloud backend = data leaves the machine.** Never pass `--allow-cloud` without the owner’s explicit approval; under a cloud backend Graphify’s strict sensitive-file rule applies.
 - **Graphify skips files with `token`/`secret`/`password`/`credential` in the name.** Where sensitive material must stay findable, replace the check (see `wikitila_graph.py`).
 - **`graph.json` is overwritten on build:** back it up first.
 - **Graphify stores edges undirected:** check both directions on import.

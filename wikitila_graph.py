@@ -18,7 +18,7 @@ Bedien- und Umgebungsfehler enden mit Exit 2, Abbruch mit 130 (dieselbe Regel wi
 """
 from __future__ import annotations
 
-import argparse, hashlib, json, os, re, sys, time, unicodedata, urllib.request, urllib.error
+import argparse, hashlib, json, os, re, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -101,16 +101,143 @@ def read_doc(path: Path) -> tuple[str, str]:
     return title, body
 
 
-def chat(model: str, user: str, timeout: int = 240) -> tuple[dict, dict]:
-    payload = {
-        "model": model, "stream": False, "think": False, "format": SCHEMA, "keep_alive": "30m",
-        "options": {"temperature": 0, "num_ctx": NUM_CTX, "num_predict": NUM_PREDICT, "repeat_penalty": 1.1},
-        "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}],
-    }
-    req = urllib.request.Request(f"{OLLAMA}/api/chat", json.dumps(payload).encode(), {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        d = json.load(resp)
-    return json.loads(d["message"]["content"]), d
+class KeinJson(Exception):
+    """Die Antwort enthält kein JSON-Objekt. Bei Reasoning-Modellen landet das Token-Budget oft im
+    Denkteil und der sichtbare Teil bleibt leer; --extra-json schaltet das Reasoning ab."""
+
+
+def parse_json(text) -> dict | None:
+    """JSON-Objekt aus einer Modellantwort: Code-Zaun entfernen, sonst das äußerste Objekt nehmen.
+    None, wenn darin kein Objekt steckt."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    t = text.strip()
+    zaun = re.search(r"```(?:json)?\s*(.*?)```", t, re.S)
+    if zaun:
+        t = zaun.group(1).strip()
+    try:
+        obj = json.loads(t)
+    except ValueError:
+        anf, ende = t.find("{"), t.rfind("}")
+        if anf < 0 or ende <= anf:
+            return None
+        try:
+            obj = json.loads(t[anf:ende + 1])
+        except ValueError:
+            return None
+    return obj if isinstance(obj, dict) else None
+
+
+def normalize(res: dict) -> dict:
+    """Extraktion an das Schema anpassen, statt ganz zu scheitern: Pflichtteile füllen, Listen kappen,
+    Einträge ohne Namen oder Enden verwerfen. So wird aus einer teuren Anfrage meist noch ein Cache-Eintrag."""
+    text = lambda x, cap: x.strip()[:cap] if isinstance(x, str) else ""
+    liste = lambda x: x if isinstance(x, list) else []
+    ents = [{"name": text(e.get("name"), 80), "type": text(e.get("type"), 30) or "concept"}
+            for e in liste(res.get("entities")) if isinstance(e, dict) and text(e.get("name"), 80)][:12]
+    rels = [{"source": text(r.get("source"), 80), "target": text(r.get("target"), 80),
+             "relation": r.get("relation") if r.get("relation") in REL else "related_to",
+             "evidence": r.get("evidence") if r.get("evidence") in ("EXTRACTED", "INFERRED") else "INFERRED"}
+            for r in liste(res.get("relations"))
+            if isinstance(r, dict) and text(r.get("source"), 80) and text(r.get("target"), 80)][:10]
+    return {"summary": text(res.get("summary"), 300), "entities": ents, "relations": rels}
+
+
+def host_ist_lokal(url: str) -> bool:
+    """localhost, 127.0.0.1, ::1 oder ohne Host. Alles andere verlässt den Rechner."""
+    return (urllib.parse.urlparse(url).hostname or "").strip("[]") in ("", "localhost", "127.0.0.1", "::1")
+
+
+class Backend:
+    """Ein Chat-Aufruf, zwei Sprecher. ollama: JSON über format-Schema, Reasoning aus (think: false).
+    openai: Chat-Completions mit JSON-Modus, Reasoning per --extra-json abschalten.
+    Der Schlüssel kommt aus einer Umgebungsvariable, nie von der Kommandozeile. Ein Host außerhalb von
+    localhost verlangt --allow-cloud (ADR-009): Dann geht der Kopf jedes Dokuments an diesen Host."""
+
+    def __init__(self, a):
+        self.art = getattr(a, "backend", None) or "ollama"
+        if self.art not in ("ollama", "openai"):
+            fehler(f"--backend kennt nur ollama oder openai (nicht {self.art!r})")
+        self.url = (getattr(a, "url", None) or (OLLAMA if self.art == "ollama" else "")).rstrip("/")
+        if not self.url:
+            fehler("--backend openai braucht --url (z. B. https://api.anbieter.de/v1)")
+        self.modell = getattr(a, "model", None) or ""   # bench übergibt das Modell je Aufruf
+        self.key_env = getattr(a, "api_key_env", None) or "WIKITILA_API_KEY"
+        try:
+            self.extra = json.loads(a.extra_json) if getattr(a, "extra_json", None) else {}
+            if not isinstance(self.extra, dict):
+                raise ValueError
+        except ValueError:
+            fehler(f"--extra-json erwartet ein JSON-Objekt: {str(getattr(a, 'extra_json', ''))[:80]}")
+        self.lokal = host_ist_lokal(self.url)
+        if not self.lokal and not getattr(a, "allow_cloud", False):
+            fehler(f"{self.url} liegt nicht auf diesem Rechner. Mit einem Cloud-Backend geht der Kopf jedes "
+                   f"Dokuments (bis {MAX_CHARS} Zeichen) an diesen Host. Ausdrücklich freigeben mit --allow-cloud.")
+
+    def anfrage(self, system: str, user: str, modell: str | None = None) -> tuple[str, bytes, dict]:
+        """(Endpunkt, Body, Header) eines Aufrufs; modell überschreibt das Modell des Aufrufs (bench)."""
+        self.modell = modell or self.modell
+        nachrichten = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        header = {"Content-Type": "application/json"}
+        if self.art == "ollama":
+            payload = {"model": self.modell, "stream": False, "think": False, "format": SCHEMA, "keep_alive": "30m",
+                       "options": {"temperature": 0, "num_ctx": NUM_CTX, "num_predict": NUM_PREDICT,
+                                   "repeat_penalty": 1.1},
+                       "messages": nachrichten}
+        else:
+            schluessel = os.environ.get(self.key_env, "")
+            if schluessel:
+                header["Authorization"] = "Bearer " + schluessel
+            payload = {"model": self.modell, "stream": False, "temperature": 0,
+                       "response_format": {"type": "json_object"}, "messages": nachrichten}
+        payload.update(self.extra)   # Anbieterschalter, z. B. {"thinking": {"type": "disabled"}}
+        return (f"{self.url}/api/chat" if self.art == "ollama" else f"{self.url}/chat/completions"), \
+            json.dumps(payload).encode(), header
+
+    def antwort(self, roh: dict) -> tuple[str, dict]:
+        """(Text der Antwort, Zählwerte). Die Zählwerte tragen dieselben Namen wie bei Ollama, bench liest sie."""
+        if self.art == "ollama":
+            return ((roh.get("message") or {}).get("content") or ""), roh
+        nutzung = roh.get("usage") or {}
+        return ((roh.get("choices") or [{}])[0].get("message") or {}).get("content") or "", {
+            "prompt_eval_count": nutzung.get("prompt_tokens"), "eval_count": nutzung.get("completion_tokens")}
+
+
+def chat(model: str, user: str, timeout: int = 240, *, b: "Backend | None" = None) -> tuple[dict, dict]:
+    """Ein Chat-Aufruf, liefert (Extraktion, Zählwerte). Wirft KeinJson ohne Objekt in der Antwort,
+    HTTPError bei HTTP-Fehlern, URLError oder TimeoutError, wenn der Dienst nicht antwortet."""
+    b = b or Backend(argparse.Namespace(model=model))
+    endpunkt, body, header = b.anfrage(SYSTEM, user, model)
+    with urllib.request.urlopen(urllib.request.Request(endpunkt, body, header), timeout=timeout) as resp:
+        roh = json.load(resp)
+    text, zaehl = b.antwort(roh)
+    obj = parse_json(text)
+    if obj is None:
+        raise KeinJson(f"kein JSON in der Antwort ({'leer' if not text.strip() else str(text)[:80]})")
+    return normalize(obj), zaehl
+
+
+def ist_wiederholbar(e: Exception) -> bool:
+    """Timeout, Verbindungsfehler, HTTP 429 und 5xx: Ein neuer Versuch lohnt. Andere 4xx nicht."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code == 429 or e.code >= 500
+    return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError))
+
+
+def fehlerart(e: Exception) -> str:
+    """Art eines Fehlers für Log und Zusammenfassung: kein_json, http_429, timeout, verbindung oder der Typ."""
+    if isinstance(e, KeinJson):
+        return "kein_json"
+    if isinstance(e, urllib.error.HTTPError):
+        return f"http_{e.code}"
+    if isinstance(e, TimeoutError):
+        return "timeout"
+    if isinstance(e, (urllib.error.URLError, ConnectionError)):
+        return "verbindung"
+    return type(e).__name__
+
+
+REPARATUR = "\n\nAntworte nur mit einem JSON-Objekt nach dem Schema, ohne Text davor oder danach."
 
 
 def to_graphify(rel: str, title: str, res: dict) -> dict:
@@ -144,8 +271,12 @@ def to_graphify(rel: str, title: str, res: dict) -> dict:
     return {"nodes": nodes, "edges": edges, "hyperedges": []}
 
 
-def detect_docs() -> dict:
+def detect_docs(streng: bool = False) -> dict:
     import graphify.detect as D
+    if streng:
+        # Cloud-Backend: Graphifys strenge Regel gilt (Dateien mit token, secret, password, credential im
+        # Namen bleiben draußen). Was extrahiert wird, verlässt den Rechner; der Inhalt wird nicht geprüft.
+        return D.detect(ROOT)
     # Sensible Dateien bleiben auffindbar: nur echte Schlüsseldateien überspringen.
     D._is_sensitive = lambda p: bool(re.search(r"(\.pem|\.key|\.p12|\.pfx|id_rsa|id_ed25519|\.env($|\.))", p.name, re.I))
     return D.detect(ROOT)
@@ -160,19 +291,20 @@ def sample_docs(n: int) -> list[Path]:
 
 
 def cmd_bench(a):
+    b = Backend(a)   # prüft URL, JSON und die Cloud-Sperre, bevor etwas geschieht
     docs = sample_docs(a.n)
     out = {}
     for m in a.models.split(","):
         rows, tot_t, bad = [], 0.0, 0
         try:
-            chat(m, "Titel: Test\n\nKurzer Testtext über das eigene Projekt.")  # Laden/Warmup
+            chat(m, "Titel: Test\n\nKurzer Testtext über das eigene Projekt.", b=b)  # Laden/Warmup
         except Exception as e:
             print(f"{m}: nicht nutzbar ({e})"); continue
         for p in docs:
             title, body = read_doc(p)
             t0 = time.time()
             try:
-                res, d = chat(m, f"Titel: {title}\n\n{body}")
+                res, d = chat(m, f"Titel: {title}\n\n{body}", b=b)
                 dt = time.time() - t0
                 g = to_graphify(rel_posix(p), title, res)
                 rows.append({"doc": rel_posix(p), "s": round(dt, 1), "in": d.get("prompt_eval_count"),
@@ -191,27 +323,53 @@ def cmd_bench(a):
 
 
 def cmd_run(a):
+    """Extraktion im Thread-Pool, fortsetzbar über den Cache. Rückgabe (done, fail); main() endet bei
+    fail > 0 mit Exit 1. --dry-run zeigt den Plan (Backend, Dokumente, geschätzte Dauer), ohne einen Aufruf."""
     from graphify.cache import load_cached
-    det = detect_docs()
+    b = Backend(a)   # prüft URL, JSON und die Cloud-Sperre, bevor etwas geschieht
+    det = detect_docs(streng=not b.lokal)
     docs = [p for p in document_paths(det) if p.suffix in (".md", ".txt")]
     todo = [p for p in docs if load_cached(p, ROOT) is None]
     if a.limit:
         todo = todo[: a.limit]
-    print(f"Dokumente {len(docs)}, im Cache {len(docs)-len(todo) if not a.limit else '?'}, offen {len(todo)}, Modell {a.model}, Worker {a.workers}", flush=True)
+    if getattr(a, "dry_run", False):
+        print(f"Backend {b.art} ({'lokal' if b.lokal else 'Cloud, freigegeben'}: {b.url}), Modell {b.modell}, Worker {a.workers}")
+        print(f"Dokumente {len(docs)}, im Cache {len(docs) - len(todo)}, offen {len(todo)}: ca. {len(todo)} Aufrufe")
+        alt = ROOT / "graphify-out" / "wikitila_run_summary.json"
+        if alt.exists():
+            try:
+                rate = float(json.loads(alt.read_text(encoding="utf-8")).get("docs_pro_s") or 0)
+            except (OSError, ValueError):
+                rate = 0
+            if rate > 0:
+                print(f"Geschätzte Dauer nach dem letzten Lauf ({rate:.2f} Dokumente/s): rund {len(todo) / rate / 60:.0f} Minuten")
+        print("Kein Aufruf getätigt (--dry-run).")
+        return 0, 0
+    print(f"Dokumente {len(docs)}, im Cache {len(docs)-len(todo) if not a.limit else '?'}, offen {len(todo)}, "
+          f"Modell {a.model}, Worker {a.workers}", flush=True)
     t0 = time.time()
     (ROOT / "graphify-out").mkdir(exist_ok=True)
     log = open(ROOT / "graphify-out" / "wikitila_run.log", "a", encoding="utf-8")
     try:
-        return _run_pool(a, todo, log, t0)
+        done, fail, fehler = _run_pool(a, todo, log, t0, b)
     finally:
         log.close()
+    sekunden = time.time() - t0
+    write_atomic(ROOT / "graphify-out" / "wikitila_run_summary.json", json.dumps({
+        "backend": b.art, "url": b.url, "cloud": not b.lokal, "modell": b.modell, "dokumente": len(todo),
+        "ok": done, "fehlgeschlagen": fail, "sekunden": round(sekunden, 1),
+        "docs_pro_s": round((done + fail) / sekunden, 3) if sekunden else 0, "fehler": fehler}, ensure_ascii=False))
+    return done, fail
 
 
-def _run_pool(a, todo, log, t0):
-    """Extraktion im Thread-Pool, liefert (done, fail); bei fail > 0 endet main() mit Exit 1."""
+def _run_pool(a, todo, log, t0, b=None):
+    """Extraktion im Thread-Pool, liefert (done, fail, Fehlerliste). Bis zu drei Versuche je Dokument:
+    Timeout, Verbindungsfehler, HTTP 429 und 5xx mit Wartezeit; ungültiges JSON einmal reparieren;
+    andere HTTP-Fehler nicht wiederholen."""
     from graphify.cache import save_cached  # Regression 0.4.0: der Import saß nur in cmd_run, jeder Erstlauf scheiterte an NameError
     done = fail = 0
     first = None  # erste Ursache gehört auf die Konsole, nicht nur ins Log
+    fehler = []
 
     def work(p: Path):
         rel = rel_posix(p)
@@ -220,12 +378,22 @@ def _run_pool(a, todo, log, t0):
             return p, {"nodes": [{"id": docid(rel), "label": title, "file_type": "document",
                                   "source_file": rel, "source_location": None}], "edges": [], "hyperedges": []}, None
         last: Exception = RuntimeError("keine Antwort")
-        for _ in range(2):
+        frage = f"Titel: {title}\n\n{body}"
+        for versuch in range(3):
             try:
-                res, d = chat(a.model, f"Titel: {title}\n\n{body}")
+                res, d = chat(a.model, frage, b=b)
                 return p, to_graphify(rel, title, res), d
+            except KeinJson as e:
+                last = e
+                if versuch:
+                    break   # ein Reparaturversuch, danach bringt Wiederholen nichts
+                frage += REPARATUR
             except Exception as e:
                 last = e
+                if not ist_wiederholbar(e):
+                    break
+                if versuch < 2:
+                    time.sleep((2, 8)[versuch])
         raise last
 
     with ThreadPoolExecutor(max_workers=a.workers) as ex:
@@ -238,15 +406,18 @@ def _run_pool(a, todo, log, t0):
                 done += 1
             except Exception as e:
                 fail += 1
-                first = first or " ".join(str(e).split())[:160] or type(e).__name__
-                log.write(f"FAIL {p}: {str(e)[:200]}\n"); log.flush()
+                art = fehlerart(e)
+                meldung = " ".join(str(e).split())[:160] or type(e).__name__
+                first = first or meldung
+                fehler.append({"path": rel_posix(p), "art": art, "meldung": meldung})
+                log.write(f"FAIL {p} [{art}]: {str(e)[:200]}\n"); log.flush()
             if (done + fail) % 25 == 0:
                 el = time.time() - t0
                 rate = (done + fail) / el
                 print(f"{done+fail}/{len(todo)}  fail {fail}  {rate:.2f} Dok/s  Rest ~{(len(todo)-done-fail)/max(rate,1e-6)/60:.0f} min", flush=True)
     print(f"FERTIG {done} ok, {fail} fehlgeschlagen, {(time.time()-t0)/60:.1f} min"
           + (f" — erste Ursache: {first} — Details in graphify-out/wikitila_run.log" if fail else ""), flush=True)
-    return done, fail
+    return done, fail, fehler
 
 
 def _abs(f) -> Path:
@@ -438,10 +609,19 @@ def main():
 
     def sub(name, **kw):
         return sp.add_parser(name, parents=[after], **kw)
-    b = sub("bench"); b.add_argument("--models", required=True); b.add_argument("--n", type=int, default=8)
+
+    def backend_optionen(p):
+        # ADR-009: Ollama bleibt Vorgabe. Ein Cloud-Backend verlangt ausdrücklich --allow-cloud.
+        p.add_argument("--backend", choices=["ollama", "openai"], default="ollama", help="ollama (Vorgabe) oder openai (OpenAI-kompatibles Chat-Completions)")
+        p.add_argument("--url", default=None, help=f"Dienst-URL (Vorgabe Ollama: {OLLAMA}); für openai Pflicht, z. B. https://api.anbieter.de/v1")
+        p.add_argument("--api-key-env", default="WIKITILA_API_KEY", help="Umgebungsvariable mit dem Schlüssel; der Schlüssel selbst gehört nie auf die Kommandozeile")
+        p.add_argument("--extra-json", default=None, help='JSON-Objekt mit weiteren Anfragefeldern, z. B. {"thinking": {"type": "disabled"}} für Reasoning-Modelle')
+        p.add_argument("--allow-cloud", action="store_true", help="bestätigt, dass der Kopf jedes Dokuments an einen Host außerhalb dieses Rechners geht")
+    b = sub("bench"); backend_optionen(b); b.add_argument("--models", required=True); b.add_argument("--n", type=int, default=8)
     b.add_argument("--out", default=str(Path(os.environ.get("TMPDIR", "/tmp")) / "wikitila_bench.json"))
-    r = sub("run"); r.add_argument("--model", required=True); r.add_argument("--workers", type=int, default=3)
+    r = sub("run"); backend_optionen(r); r.add_argument("--model", required=True); r.add_argument("--workers", type=int, default=3)
     r.add_argument("--limit", type=int, default=0)
+    r.add_argument("--dry-run", action="store_true", help="nur den Plan zeigen: Backend, Dokumente, geschätzte Dauer, kein Aufruf")
     bu = sub("build"); bu.add_argument("--no-ast", action="store_true")
     mc = sub("migrate-cache", help="alte Caches auf POSIX-Pfade und rationale-Knoten umschreiben (Standard: nur berichten)")
     mc.add_argument("--write", action="store_true")
@@ -456,8 +636,10 @@ def main():
     except ImportError as e:
         fehler(f"{e.name or e} fehlt. wikitila_graph.py braucht das Graphify-Paket (PyPI `graphifyy`) "
                "und networkx im aktuellen Python — siehe docs/installation.de.md.")
+    except urllib.error.HTTPError as e:
+        fehler(f"Dienst unter {getattr(a, 'url', None) or OLLAMA} antwortete mit HTTP {e.code}. Schlüssel, Modell und URL prüfen.")
     except urllib.error.URLError as e:
-        fehler(f"Ollama unter {OLLAMA} nicht erreichbar ({e.reason}). OLLAMA_URL prüfen.")
+        fehler(f"Dienst unter {getattr(a, 'url', None) or OLLAMA} nicht erreichbar ({e.reason}). URL prüfen.")
     except KeyboardInterrupt:
         print("Abgebrochen.", file=sys.stderr)
         sys.exit(130)

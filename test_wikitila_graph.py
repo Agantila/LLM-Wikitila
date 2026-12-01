@@ -7,7 +7,7 @@ wird aber nie importiert; nach jedem Test ist der vorherige Zustand wiederherges
 Synthetische Inhalte in Temp-Ordnern, `run`/`build`/`bench` laufen nur mit Stubs. Pfade in den
 Fixtures bleiben ASCII: der C-Locale-Lauf (PYTHONUTF8=0) hat ASCII als Datei-Kodierung.
 """
-import argparse, contextlib, io, json, os, shutil, subprocess, sys, tempfile, types, unittest
+import argparse, contextlib, io, json, os, shutil, subprocess, sys, tempfile, time, types, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -90,7 +90,7 @@ def stubs(root: Path, det: dict, store: dict, chat=None, extra: dict | None = No
 def chat_ok(res=RES, fail: str | None = None, calls: list | None = None):
     """chat-Stub: liefert `res`, scheitert für das Dokument mit Titel `fail` (Meldung mit Zeilenumbruch und
     über 160 Zeichen), führt `calls` (je Anfrage der Titel)."""
-    def f(model, user, timeout=240):
+    def f(model, user, timeout=240, **_):
         title = user.split("\n", 1)[0]
         if calls is not None:
             calls.append(title)
@@ -216,7 +216,7 @@ class TestGraph(unittest.TestCase):
         self.assertEqual(len(cause), 160)  # gekürzt auf 160 Zeichen, als eine Zeile
         self.assertTrue(cause.startswith("Modell m antwortet nicht Detail Detail"), cause)
         log = (self.root / "graphify-out/wikitila_run.log").read_text(encoding="utf-8")
-        self.assertEqual(log, f"FAIL {b}: " + str(RuntimeError("Modell m antwortet nicht\n" + "Detail " * 40))[:200] + "\n")
+        self.assertEqual(log, f"FAIL {b} [RuntimeError]: " + str(RuntimeError("Modell m antwortet nicht\n" + "Detail " * 40))[:200] + "\n")  # mit Fehlerart
 
     def test_short_document_gets_posix_node_without_chat(self):
         """Ein kurzes Dokument wird nicht gefragt und bekommt seinen Dokument-Knoten mit POSIX-Pfad."""
@@ -446,6 +446,244 @@ class TestGraph(unittest.TestCase):
         self.assertEqual((outdir / ".graphify_labels.json").read_bytes(),
                          json.dumps({"0": "Eins / Prüfteam / Beta"}, ensure_ascii=False).encode("utf-8"))
         self.assertEqual((outdir / "graph.json").read_text(encoding="utf-8"), "{}\n")
+
+
+class TestGraphBackend(unittest.TestCase):
+    """ADR-009: wählbares Backend für die Extraktion. Ollama bleibt Vorgabe; ein Host außerhalb von
+    localhost verlangt --allow-cloud, sonst Exit 2, bevor ein Dokument den Rechner verlässt. Dazu: robuste
+    JSON-Lesung, Wiederholungen mit Wartezeit, Fehlerarten, Trockenlauf, Zusammenfassungsdatei.
+    Kein Netz: urlopen ist ersetzt."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(d.cleanup)
+        self.root = Path(d.name).resolve()
+        self.gesendet, self.stapel = [], []
+        self.inhalt = json.dumps(RES)
+
+        def fake_urlopen(req, timeout=240):
+            self.gesendet.append((req.full_url, json.loads(req.data.decode()), dict(req.header_items()), timeout))
+            if self.stapel:
+                raise self.stapel.pop(0)
+
+            class Antwort:
+                def __enter__(s):
+                    return s
+
+                def __exit__(s, *a):
+                    return False
+
+                def read(s):
+                    return json.dumps({"message": {"content": self.inhalt},
+                                       "choices": [{"message": {"content": self.inhalt}}],
+                                       "usage": {"prompt_tokens": 10, "completion_tokens": 5}}).encode()
+            return Antwort()
+
+        alt = G.urllib.request.urlopen
+        G.urllib.request.urlopen = fake_urlopen
+        self.addCleanup(setattr, G.urllib.request, "urlopen", alt)
+
+    # ---------- JSON ----------
+
+    def test_parse_json_findet_das_objekt(self):
+        """Modelle antworten mit Code-Zaun oder Text davor: das Objekt zählt, nicht die Verpackung."""
+        for text in (json.dumps(RES), "```json\n" + json.dumps(RES) + "\n```", "Hier ist das Ergebnis:\n" + json.dumps(RES),
+                     "```\n" + json.dumps(RES) + "```", json.dumps(RES) + "\nFertig."):
+            with self.subTest(text=text[:30]):
+                self.assertEqual(G.parse_json(text), RES)
+        for nichts in ("", "   ", "Kein JSON hier.", "[1, 2]", '{"unvollständig": ', None, 42):
+            with self.subTest(nichts=nichts):
+                self.assertIsNone(G.parse_json(nichts))
+
+    def test_normalize_kappt_und_bereinigt(self):
+        """Zu viele Einträge, falsche Typen, Einträge ohne Namen: kapppen und verwerfen, statt den
+        teuren Aufruf ganz zu verwerfen."""
+        n = G.normalize({"summary": "  " + "s" * 400, "entities": [{"name": " A ", "type": "tool"}] + [{"name": ""}] * 15,
+                         "relations": [{"source": "A", "target": "B", "relation": "unsinn", "evidence": "x"},
+                                       {"source": "", "target": "B"}], "extra": "wird ignoriert"})
+        self.assertEqual((len(n["summary"]), n["summary"]), (300, "s" * 300))
+        self.assertEqual(n["entities"], [{"name": "A", "type": "tool"}])
+        self.assertEqual(n["relations"], [{"source": "A", "target": "B", "relation": "related_to", "evidence": "INFERRED"}])
+        self.assertEqual(G.normalize({}), {"summary": "", "entities": [], "relations": []})
+
+    # ---------- Sperre ----------
+
+    def test_cloud_nur_mit_ausdruecklicher_freigabe(self):
+        """Ohne --allow-cloud endet ein Host außerhalb von localhost mit Exit 2, bevor etwas geschieht.
+        localhost bleibt frei, auch für openai."""
+        with stubs(self.root, detection(), {}), contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as cm:
+                G.cmd_run(NS(model="m", backend="openai", url="https://api.anbieter.de/v1", workers=1, limit=0))
+            self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--allow-cloud", err.getvalue())
+        self.assertIn("an diesen Host", err.getvalue())
+        self.assertEqual(self.gesendet, [])
+        b = G.Backend(NS(model="m", backend="openai", url="https://api.anbieter.de/v1", allow_cloud=True))
+        self.assertEqual((b.art, b.lokal), ("openai", False))
+        self.assertTrue(G.Backend(NS(model="m", backend="openai", url="http://localhost:8000/v1")).lokal)
+        self.assertEqual(G.Backend(NS(model="m")).url, G.OLLAMA)
+        for url in ("http://127.0.0.1:11434", "http://[::1]:11434"):
+            self.assertTrue(G.host_ist_lokal(url))
+        self.assertFalse(G.host_ist_lokal("https://localhost.anbieter.de"))
+
+    def test_backend_prueft_seine_angaben(self):
+        for a in (NS(model="m", backend="openai"), NS(model="m", backend="openai", url="https://a.de/v1", extra_json="[1]"),
+                  NS(model="m", backend="openai", url="https://a.de/v1", extra_json="{x")):
+            with self.subTest(a=a), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    G.Backend(a)
+                self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(G.Backend(NS(model="m", extra_json='{"thinking": {"type": "disabled"}}')).extra,
+                         {"thinking": {"type": "disabled"}})
+
+    # ---------- Anfrage und Antwort ----------
+
+    def test_openai_anfrage_und_antwort(self):
+        """/chat/completions mit JSON-Modus; der Schlüssel kommt aus der Umgebungsvariable und steht nur
+        im Header; --extra-json geht in den Body (hier: Reasoning aus)."""
+        os.environ["WIKITILA_TEST_KEY"] = "geheim-test-schluessel"
+        self.addCleanup(os.environ.pop, "WIKITILA_TEST_KEY", None)
+        b = G.Backend(NS(model="anbieter-modell", backend="openai", url="https://api.anbieter.de/v1/",
+                         api_key_env="WIKITILA_TEST_KEY", extra_json='{"thinking": {"type": "disabled"}}', allow_cloud=True))
+        res, zaehl = G.chat("anbieter-modell", "Titel: A\n\nText", b=b)
+        url, body, header, _ = self.gesendet[0]
+        self.assertEqual(url, "https://api.anbieter.de/v1/chat/completions")
+        self.assertEqual(header["Authorization"], "Bearer geheim-test-schluessel")
+        self.assertEqual((body["model"], body["response_format"], body["thinking"]), ("anbieter-modell", {"type": "json_object"}, {"type": "disabled"}))
+        self.assertEqual([m["role"] for m in body["messages"]], ["system", "user"])
+        self.assertNotIn("format", body)   # kein Ollama-Schema
+        self.assertEqual(res, RES)
+        self.assertEqual(zaehl, {"prompt_eval_count": 10, "eval_count": 5})
+
+    def test_ollama_anfrage_unveraendert(self):
+        b = G.Backend(NS(model="ling-tiny:8b"))
+        res, roh = G.chat("ling-tiny:8b", "Titel: A\n\nText", b=b)
+        url, body, header, _ = self.gesendet[0]
+        self.assertEqual(url, f"{G.OLLAMA}/api/chat")
+        self.assertEqual((body["model"], body["think"], body["format"], body["stream"]), ("ling-tiny:8b", False, G.SCHEMA, False))
+        self.assertNotIn("Authorization", header)
+        self.assertEqual(res, RES)
+        self.assertIn("message", roh)   # Ollama: die Rohantwort, bench liest prompt_eval_count daraus
+
+    def test_antwort_ohne_json(self):
+        self.inhalt = "Ich habe nachgedacht, aber kein JSON geliefert."
+        with self.assertRaises(G.KeinJson):
+            G.chat("m", "Titel: A\n\nText", b=G.Backend(NS(model="m")))
+        self.assertEqual(G.fehlerart(G.KeinJson("x")), "kein_json")
+
+    # ---------- Wiederholungen ----------
+
+    def lauf(self, verhalten, chat=None):
+        """Ein Dokument, `verhalten` wirft nacheinander Ausnahmen und antwortet dann; liefert (done, fail, Fehler, Aufrufe)."""
+        a, b = self.root / "10_Projekt/Alpha.md", self.root / "20_Betrieb/Beta.md"
+        make(self.root, {"10_Projekt/Alpha.md": DOC_A, "20_Betrieb/Beta.md": DOC_B})
+        aufrufe = []
+
+        def fake(model, user, timeout=240, **_):
+            aufrufe.append(user)
+            if verhalten:
+                raise verhalten.pop(0)
+            return json.loads(json.dumps(RES)), {}
+        with stubs(self.root, detection([a, b]), {}, chat or fake), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(G.time, "sleep") as warten:
+            with contextlib.redirect_stderr(io.StringIO()):
+                done, fail, fehler = G._run_pool(NS(model="m", workers=1, limit=0), [a, b], io.StringIO(), time.monotonic(), G.Backend(NS(model="m")))
+        return done, fail, fehler, aufrufe, [c.args[0] for c in warten.call_args_list]
+
+    def http(self, code):
+        return G.urllib.error.HTTPError("https://a.de/v1/chat/completions", code, "Fehler", None, None)
+
+    def test_wiederholbare_fehler_werden_wiederholt(self):
+        done, fail, fehler, aufrufe, warten = self.lauf([self.http(500), self.http(429)])
+        self.assertEqual((done, fail, fehler), (2, 0, []))
+        self.assertEqual(len(aufrufe), 4)   # zwei Fehlversuche, dann Erfolg; das zweite Dokument gleich beim ersten
+        self.assertEqual(warten, [2, 8])    # Wartezeit vor dem zweiten und dritten Versuch
+
+    def test_andere_http_fehler_werden_nicht_wiederholt(self):
+        done, fail, fehler, aufrufe, warten = self.lauf([self.http(404)])
+        self.assertEqual((done, fail), (1, 1))
+        self.assertEqual((len(aufrufe), warten), (2, []))
+        self.assertEqual((fehler[0]["path"], fehler[0]["art"]), ("10_Projekt/Alpha.md", "http_404"))
+
+    def test_ungueltiges_json_wird_einmal_repariert(self):
+        done, fail, fehler, aufrufe, warten = self.lauf([G.KeinJson("kein JSON")])   # einmal leer, dann mit Anweisung gut
+        self.assertEqual((done, fail, fehler), (2, 0, []))
+        self.assertEqual(len(aufrufe), 3)
+        self.assertTrue(aufrufe[1].endswith(G.REPARATUR))   # der Reparaturversuch trägt die Anweisung
+        self.assertEqual(warten, [])                        # kein Grund zu warten
+
+    def test_zweimal_kein_json_ist_gescheitert(self):
+        done, fail, fehler, aufrufe, warten = self.lauf([G.KeinJson("leer"), G.KeinJson("leer")])
+        self.assertEqual((done, fail, len(aufrufe), warten), (1, 1, 3, []))   # Alpha zweimal, Beta beim ersten Versuch
+        self.assertEqual(fehler[0]["art"], "kein_json")
+
+    def test_fehlerarten(self):
+        self.assertEqual(G.fehlerart(self.http(429)), "http_429")
+        self.assertEqual(G.fehlerart(TimeoutError()), "timeout")
+        self.assertEqual(G.fehlerart(G.urllib.error.URLError("keine Verbindung")), "verbindung")
+        self.assertEqual(G.fehlerart(RuntimeError("x")), "RuntimeError")
+        self.assertFalse(G.ist_wiederholbar(self.http(403)))
+        self.assertTrue(G.ist_wiederholbar(self.http(503)))
+        self.assertTrue(G.ist_wiederholbar(TimeoutError()))
+
+    # ---------- Trockenlauf, Zusammenfassung, strenge Regel ----------
+
+    def test_dry_run_zeigt_den_plan_ohne_aufruf(self):
+        a, b = self.root / "10_Projekt/Alpha.md", self.root / "20_Betrieb/Beta.md"
+        make(self.root, {"10_Projekt/Alpha.md": DOC_A, "20_Betrieb/Beta.md": DOC_B})
+
+        def niemals(*_, **__):
+            raise AssertionError("dry-run hat das Modell gefragt")
+        out = io.StringIO()
+        with stubs(self.root, detection([a, b]), {}, niemals), contextlib.redirect_stdout(out):
+            self.assertEqual(G.cmd_run(NS(model="m", backend="openai", url="https://api.anbieter.de/v1", allow_cloud=True,
+                                          workers=2, limit=0, dry_run=True)), (0, 0))
+        self.assertIn("Backend openai (Cloud, freigegeben: https://api.anbieter.de/v1), Modell m, Worker 2", out.getvalue())
+        self.assertIn("Dokumente 2, im Cache 0, offen 2: ca. 2 Aufrufe", out.getvalue())
+        self.assertIn("Kein Aufruf getätigt (--dry-run)", out.getvalue())
+        self.assertFalse((self.root / "graphify-out").exists())
+
+    def test_dry_run_schaetzt_nach_dem_letzten_lauf(self):
+        (self.root / "graphify-out").mkdir()
+        (self.root / "graphify-out" / "wikitila_run_summary.json").write_text(json.dumps({"docs_pro_s": 2.0}), encoding="utf-8")
+        a = self.root / "a.md"
+        make(self.root, {"a.md": DOC_A})
+        out = io.StringIO()
+        with stubs(self.root, detection([a]), {}), contextlib.redirect_stdout(out):
+            G.cmd_run(NS(model="m", workers=1, limit=0, dry_run=True))
+        self.assertIn("rund 0 Minuten", out.getvalue())   # 1 Dokument bei 2 Dokumenten/s
+
+    def test_zusammenfassungsdatei(self):
+        a, b = self.root / "10_Projekt/Alpha.md", self.root / "20_Betrieb/Beta.md"
+        make(self.root, {"10_Projekt/Alpha.md": DOC_A, "20_Betrieb/Beta.md": DOC_B})
+
+        def fake(model, user, timeout=240, **_):
+            if user.startswith("Titel: Beta"):
+                raise G.KeinJson("leer")
+            return json.loads(json.dumps(RES)), {}
+        with stubs(self.root, detection([a, b]), {}, fake), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(G.cmd_run(NS(model="m", workers=1, limit=0)), (1, 1))
+        z = json.loads((self.root / "graphify-out" / "wikitila_run_summary.json").read_text(encoding="utf-8"))
+        self.assertEqual((z["backend"], z["cloud"], z["modell"], z["dokumente"], z["ok"], z["fehlgeschlagen"]), ("ollama", False, "m", 2, 1, 1))
+        self.assertEqual(z["fehler"], [{"path": "20_Betrieb/Beta.md", "art": "kein_json", "meldung": "leer"}])
+        self.assertGreaterEqual(z["docs_pro_s"], 0)
+
+    def test_cloud_nutzt_graphifys_strenge_regel(self):
+        """Lokal bleibt Graphifys sensible Filter gelockert (nur echte Schlüsseldateien). Mit Cloud-Backend
+        gilt die strenge Regel: Was extrahiert wird, verlässt den Rechner."""
+        det = types.ModuleType("graphify.detect")
+        det.detect = lambda r: detection()
+        det._is_sensitive = "original"
+        sys.modules["graphify"], sys.modules["graphify.detect"] = types.ModuleType("graphify"), det
+        try:
+            with stubs(self.root, detection(), {}, extra={"graphify.detect": {"_is_sensitive": "original", "detect": lambda r: detection()}}):
+                G.detect_docs(streng=True)
+                self.assertEqual(sys.modules["graphify.detect"]._is_sensitive, "original")
+                G.detect_docs(streng=False)
+                self.assertTrue(callable(sys.modules["graphify.detect"]._is_sensitive))
+        finally:
+            sys.modules.pop("graphify", None)
+            sys.modules.pop("graphify.detect", None)
 
 
 if __name__ == "__main__":

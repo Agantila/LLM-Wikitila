@@ -16,10 +16,19 @@ Arbeite in dieser Reihenfolge und FRAGE bei jedem offenen Punkt nach, bevor du s
 1. ROOT & SCOPE
    - Welcher Ordner ist der kanonische Vault? (Vorgabe: aktueller Ordner.)
    - Welche Dateitypen? (Vorgabe .md/.txt; alles andere zählt als Ausschluss im Manifest.)
-   - Was muss raus? → .graphifyignore anlegen/pflegen (node_modules, Fremdcode, Kopien, *.js, Archive).
+   - Was muss raus? → .graphifyignore anlegen/pflegen (node_modules, Fremdcode, Kopien, Archive).
+   - Versteckte Ordner (Name mit Punkt: .trash, .obsidian, .wikitila-parts …) sind standardmäßig
+     nicht im Index — gelöschte Notizen dürfen nicht antworten. Nur was die Suche wirklich braucht,
+     in [corpus] include_hidden aufnehmen; erzeugtes Material (PDF-Auszüge, Teile) sichtbar ablegen.
+   - Großer Quellbestand (Archiv, raw/)? → nicht dauerhaft indexieren: aus dem Scope nehmen und bei
+     Bedarf mit einer Config außerhalb bauen (docs/operations: „Ein-Index-Betrieb mit Bedarfs-Brücke“).
+   - Liegt der Ordner in einem Cloud-Laufwerk? → .wikitila/ von der Synchronisation ausschließen.
 
 2. WERKZEUG
-   - git clone https://github.com/Agantila/LLM-Wikitila.git  (oder ./install.sh <ordner>).
+   - Plattform klären: Unter Windows heißt der Interpreter python oder py -3 (python3 ist oft nur
+     der Store-Alias); Pfade in der Form C:/… .
+   - git clone https://github.com/Agantila/LLM-Wikitila.git — eine Werkzeugkopie, auf einem Release
+     (oder ./install.sh <ordner>; unter Windows wikitila.cmd bzw. python wikitila.py --root <ordner> init).
    - wikitila.toml nur bei echten Abweichungen von config.example.toml anlegen.
 
 3. AUTHORITY (Herzstück)
@@ -38,27 +47,44 @@ Arbeite in dieser Reihenfolge und FRAGE bei jedem offenen Punkt nach, bevor du s
      Agenten die Pflicht nicht, und neue Dateien entstehen schemafrei.
    - Prüfung einrichten: wikitila.py lint <datei> bei jeder neuen Datei,
      wikitila.py lint --all als wiederkehrender Soll-Ist-Report
-     (Pflichtfelder, Ausnahmen und Geltungsbeginn in wikitila.toml, [lint]).
-   - Abnahme: mindestens ein Katalogfall, dessen Antwort nur über description
-     oder status erreichbar ist.
+     (Pflichtfelder, Ausnahmen und Geltungsbeginn in wikitila.toml, [lint];
+     Workflow-Status des Projekts in status_values aufnehmen).
 
 5. INDEX & PRÜFUNG
    - wikitila.py --root <ordner> build
    - wikitila.py --root <ordner> manifest   (Coverage: was ist ausgeschlossen und warum)
-   - wikitila.py --root <ordner> check      (Drift 0)
+   - wikitila.py --root <ordner> check      (Exit 0 = aktuell, Exit 1 = Drift)
+   - wikitila.py --root <ordner> doctor     (kein BEFUND; Hinweise lesen)
    - .wikitila/ in .gitignore aufnehmen.
 
 6. ABNAHME
    - Fragenkatalog (JSONL, ~50 Fälle: positiv/authority/coverage/negativ) mit dem Owner anlegen.
-   - python3 validate_catalog.py --root . --catalog <katalog>
-     Ziele: R@10 ≥ 0,95 · MRR ≥ 0,80 · Passagen-Präsenz hoch · Coverage-Note < 1,0 auf Negativ-Fällen.
-   - Verfehlte Fälle analysieren (Register, Scope, Überschriften) und nachziehen.
+   - Katalog teilen: python3 validate_catalog.py --catalog <katalog> --split --out-dir <ordner>
+     (Kalibrierung zum Wählen, Holdout nur zum Bestätigen).
+   - Messen: python3 validate_catalog.py --root . --catalog <kalibrierung> --explain
+     Ziele gehören zum Vault: Die erste Messung ist die Baseline, das Gate prüft sie
+     (--min-r10, --min-mrr). Verfehlte Fälle nach Klasse nachziehen
+     (nicht_im_index, vokabular, fenster, ranking).
+   - Antwortstatus bei belegt nicht blind vertrauen: Die Suche verbindet Begriffe mit ODER
+     und findet fast immer etwas. unmatched_terms, top1_missing_terms und term_coverage lesen.
+   - Antwort-Tor-Regel nur nach Messung: --sweep-gate am Kalibrierungsteil, am Holdout
+     bestätigen, dann [rank] abstain_min_len / abstain_max_coverage setzen.
 
 7. GRAPH (optional, nie als Belegquelle)
-   - Nur auf ausdrückliche Freigabe; Dauer vorher nennen (≈0,3 Dokumente/s).
-   - wikitila_graph.py run --model maternion/ling-3.0-tiny:8b --workers 2, danach build.
+   - Nur auf ausdrückliche Freigabe; Dauer vorher nennen (≈0,3 Dokumente/s mit Ollama).
+     wikitila_graph.py run --dry-run zeigt den Plan ohne Aufruf.
+   - Backend: Ollama (lokal) oder OpenAI-kompatibel. Ein Cloud-Backend braucht die ausdrückliche
+     Freigabe des Owners (--allow-cloud): Der Kopf jedes Dokuments verlässt den Rechner.
+     Reasoning-Modelle: Reasoning über --extra-json abschalten.
+   - wikitila_graph.py run --model <modell>, dann build, dann wikitila.py build.
+   - Nachweis: status zeigt Entitäts-Zuordnungen > 0 und keinen Graph-Hinweis.
 
-MELDE AM ENDE: Index-Stand (Dateien/Abschnitte), Drift, Abnahme-Messwerte, offene Punkte.
+MELDE AM ENDE (Beleg je Zeile):
+- Werkzeug: Version, Plattform, doctor (ok oder Befunde)
+- Index: Dateien, Abschnitte, Drift (Exit-Code von check), lint --all (Verstöße/Hinweise)
+- Graph (falls gebaut): Backend, Dokumente, Zuordnungen, Graph-Hinweise
+- Abnahme: R@10, MRR, Passagen, Antwortstatus, Negativ — gegen die Ziele des Vaults
+- Offene Punkte und Entscheidungen des Owners
 Regeln: nie auf einem echten Vault evaluieren/testen; nie Negativ-Teststichwörter in indexierte Doku schreiben.
 ```
 
@@ -78,17 +104,24 @@ SCHRITT 0 — BESTAND AUFNEHMEN (erst inventarisieren, nichts löschen):
 - Gibt es graphify-out/graph.json? (nicht überschreiben, vorher sichern)
 - Gibt es authority_register.json? Welche Einträge, welche authority_confirmed?
 - Welche Doku verweist auf die alte Suchschicht (Befehle, Pfade, Env-Variablen)?
+- Lokale Änderungen am Werkzeug-Klon? (git status, git log origin/main..HEAD)
+  Ungepushte Fixes vor dem Ersetzen einsammeln und upstream melden — sonst gehen sie verloren.
+  Zwei Werkzeugkopien? → eine, versioniert. Plattform: unter Windows python oder py -3.
 
 SCHRITT 1 — MIGRIEREN:
 - git clone https://github.com/Agantila/LLM-Wikitila.git  (oder ./install.sh <ordner>).
 - Index-Ort .wikitila/index.db; .wikitila/ in .gitignore. Altes .sbs/ erst nach Rückfrage archivieren/löschen.
 - wikitila.toml nur mit echten Abweichungen anlegen; SBS_* → WIKITILA_* ersetzen.
 - graph.json bleibt unter graphify-out/ und wird beim Build nur eingelesen — vor jedem Build sichern.
+- Graph vorhanden: wikitila_graph.py migrate-cache (berichtet alte Caches; --write schreibt um).
 
 SCHRITT 2 — INDEX & VERIFIKATION:
-- wikitila.py --root <ordner> build   (vollständiger Neuaufbau)
+- wikitila.py --root <ordner> build   (baut bei geändertem Indexformat vollständig neu; status zeigt es vorher)
+  Im build-Bericht die Zahl „entfernt“ prüfen: Versteckte Ordner sind seit 0.5.0 nicht mehr im
+  Index — bei Bedarf [corpus] include_hidden setzen oder den Ordner sichtbar anlegen.
 - wikitila.py --root <ordner> manifest
-- wikitila.py --root <ordner> check    (Drift 0)
+- wikitila.py --root <ordner> check    (Exit 0 = aktuell; Exit 1 = Drift → build wiederholen)
+- wikitila.py --root <ordner> doctor   (kein BEFUND)
 - Suchproben: 5–10 echte Fragen gegen bekannte Antworten; coverage "Frage" für Unbeantwortbares.
 
 SCHRITT 3 — REFERENZEN NACHZIEHEN:
@@ -103,17 +136,20 @@ SCHRITT 4 — SCHREIB-VERTRAG:
 - Die Konvention in AGENTS.md/CLAUDE.md verankern (mit Freigabe) — sonst sehen
   Agenten die Pflicht nicht und neue Dateien entstehen schemafrei.
 - wikitila.py lint --all als Soll-Ist-Report über den Bestand ausführen;
-  Verstöße priorisiert nachziehen (Pflichtfelder/Ausnahmen in wikitila.toml, [lint]).
+  Verstöße priorisiert nachziehen (Pflichtfelder/Ausnahmen/Workflow-Status in wikitila.toml, [lint]).
 - Abnahme-Katalog um einen Fall ergänzen, dessen Antwort nur über description
   oder status erreichbar ist.
 
 SCHRITT 5 — ABNAHME:
-- Fragenkatalog (JSONL, ~50 Fälle) übernehmen oder anlegen.
-- python3 validate_catalog.py --root . --catalog <katalog>
-  Ziele: R@10 ≥ 0,95 · MRR ≥ 0,80 · Passagen-Präsenz hoch · Coverage-Note < 1,0 auf Negativ-Fällen.
+- Fragenkatalog (JSONL, ~50 Fälle) übernehmen oder anlegen, dann teilen:
+  validate_catalog.py --split --out-dir <ordner> (Kalibrierung und Holdout).
+- python3 validate_catalog.py --root . --catalog <kalibrierung> --explain
+  Ziele gehören zum Vault (erste Messung = Baseline, Gate mit --min-r10/--min-mrr).
+- Antwort-Tor-Regel nur nach Messung (--sweep-gate am Kalibrierungsteil, am Holdout bestätigen).
 - Verfehlte Fälle analysieren (Register, Scope, tote Pfade) und nachziehen.
 
-MELDE AM ENDE: was migriert wurde, Index-Stand, Drift, Messwerte, offene Punkte.
+MELDE AM ENDE: was migriert wurde, Werkzeug (Version, Plattform, doctor), Index-Stand, Drift,
+Messwerte gegen die Ziele des Vaults, offene Punkte.
 Regeln: nie auf einem echten Vault evaluieren/testen; alte Artefakte erst nach Freigabe löschen.
 ```
 
@@ -121,7 +157,8 @@ Regeln: nie auf einem echten Vault evaluieren/testen; alte Artefakte erst nach F
 
 ```bash
 # Ziel-Ordner = der Projekt-/Second-Brain-Ordner des Kunden
-./install.sh /pfad/zum/projekt-ordner        # idempotent: wikitila.toml, Register-Vorlage, Index, check
+./install.sh /pfad/zum/projekt-ordner        # idempotent, wählt den Interpreter; Hülle um `init`
+python3 wikitila.py --root /pfad/zum/projekt-ordner init   # dasselbe ohne Bash (unter Windows: wikitila.cmd)
 python3 wikitila.py --root /pfad/zum/projekt-ordner search "Testfrage" -k 5
 ```
 
@@ -129,7 +166,7 @@ Danach verpflichtend:
 
 1. `authority_register.json` im Ziel-Ordner befüllen (Schema: `docs/authority-register.de.md`). Ohne Einträge keine `kanonisch`/`überholt durch`-Wirkung.
 2. `.graphifyignore` im Ziel-Ordner prüfen/anlegen (Fremdcode, Kopien, `node_modules`, `*.js`).
-3. `python3 wikitila.py --root . manifest` + `check` — Coverage und Drift kontrollieren.
+3. `python3 wikitila.py --root . manifest` + `check` + `doctor` — Coverage, Drift (Exit-Code) und Gesundheit kontrollieren.
 
 ## 2. Nutzung
 
@@ -137,17 +174,18 @@ Danach verpflichtend:
 python3 wikitila.py --root <ordner> search "Frage" -k 5 --json   # Suche (rund 20 ms)
 python3 wikitila.py --root <ordner> build                        # Index aktualisieren
 python3 wikitila.py --root <ordner> manifest                     # Coverage-Report
-python3 wikitila.py --root <ordner> check                        # Index-/Quellstand-Abgleich
-python3 wikitila.py --root <ordner> status                       # Index-Stand
+python3 wikitila.py --root <ordner> check [--json]                # Index-/Quellstand-Abgleich; Exit 1 bei Drift
+python3 wikitila.py --root <ordner> status                       # Index-Stand und Hinweise
+python3 wikitila.py --root <ordner> doctor [--deep] [--fix]      # Gesundheitsprüfung; Exit 1 bei Befund
 ```
 
-Antwortfelder: `results` (Datei, `heading`, `passages` = Originalpassagen, `score`, `why`), `answer_status`, `unmatched_terms`, `top1_missing_terms`, `term_coverage`/`uncovered` (Coverage-Note), `trace` (Register-Regeln + Antwort-Tor-Begründung), `bm25_top`. Flags je Treffer: `canonical`, `stale`, `unverified`, `superseded_by`, `authority`, `verified_at`. Vorab ohne Ranking: `wikitila.py --root <ordner> coverage "Frage"`.
+Antwortfelder: `results` (Datei, `heading`, `passages` = Originalpassagen, `score`, `why`), `answer_status`, `unmatched_terms`, `top1_missing_terms`, `term_coverage`/`uncovered` (Coverage-Note), `trace` (Register-Regeln + Antwort-Tor-Begründung), `bm25_top`. Flags je Treffer: `canonical`, `stale`, `unverified`, `superseded_by`, `authority`, `verified_at`. Vorab ohne Ranking: `wikitila.py --root <ordner> coverage "Frage"`. Seit 0.5.0 zeigen `superseded_in_results` und `resolved_by_authority`, ob eine abgelöste Datei im Ergebnis steht und ihre Nachfolgerin ebenfalls.
 
 ## 3. Antwortvertrag (verbindlich für Agenten)
 
 - **Belegte Aussage als Einheit:** jede faktische Kernaussage mit Datei, Überschrift und Originalpassage; Zahlen, Daten, Namen und IDs exakt übernehmen. Beleg, Inferenz und Empfehlung trennen.
 - **Vier Antwortstatus:** `belegt` · `widersprüchlich` (beide Werte mit Quellen und Auflösung nennen) · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt` („Im Repository nicht belastbar belegt“ — niemals „existiert nicht“).
-- **Abstention:** `nicht_belegt` bei leerem Ergebnis. Bei `top1_missing_terms` (Begriff fehlt im Top-1-Ergebnis, z. B. „pinterest“) selbst abstimmen: die Passage belegt dann nicht die Frage.
+- **Abstention:** `nicht_belegt` bei leerem Ergebnis — und bei leerer Frage gar nicht erst fragen (Exit 2, ein Bedienfehler ist kein Antwortstatus). Die Suche verbindet Begriffe mit ODER und findet fast immer etwas: `belegt` heißt „ein Treffer passt zu einem Begriff“, nicht „die Frage ist beantwortet“. Bei `unmatched_terms` (Begriff unbekannt im gesamten Index), `top1_missing_terms` (Begriff fehlt im Top-1-Ergebnis, z. B. „pinterest“) und niedriger `term_coverage` selbst abstimmen: die Passage belegt dann nicht die Frage. Ist im Vault die Antwort-Tor-Regel eingeschaltet (`[rank] abstain_min_len`), sagt `trace.gate`, welcher unbekannte Begriff zu `nicht_belegt` führte.
 - **Flags:** `überholt durch …` → Nachfolger lesen; `kanonisch` → maßgebliche Quelle; `veraltet`/`Gültigkeit nicht bestätigt` → Gültigkeit offen lassen.
 - **`score` ist ein RRF-Rangwert** — niemals als Confidence oder Prozentzahl ausgeben.
 - **Kein Zurückschreiben** automatisch erzeugter Antworten als neues Wissen, ohne menschliche Prüfung.
@@ -161,8 +199,9 @@ Antwortfelder: `results` (Datei, `heading`, `passages` = Originalpassagen, `scor
 
 ## 5. Validierung
 
-- Fragenkatalog (JSONL, Schema: `docs/validation.de.md`) anlegen und mit `python3 validate_catalog.py --root . --catalog <katalog>` messen (Datei-Recall, Passagen-Präsenz, Coverage/Negativ).
-- Referenzwerte: R@10 1,00 · MRR 0,785 · Passagen 45 % · Abstention-Signal 8/8 · 18/18 Tests zum Messzeitpunkt. Der aktuelle Teststand steht in der CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) und in `pm/STATUS.md`. MRR liegt unter dem Ziel 0,80 (Backlog B-010).
+- Fragenkatalog (JSONL, Schema: `docs/validation.de.md`) anlegen, mit `--split` in Kalibrierung und Holdout teilen und mit `python3 validate_catalog.py --root . --catalog <kalibrierung> --explain` messen (Datei-Recall, Passagen-Präsenz, Coverage/Negativ, Antwortstatus; verfehlte Fälle nach Klasse).
+- Ziele gehören zum Vault: Die erste Messung ist die Baseline, `--gate --min-r10 X --min-mrr Y` prüft sie. Schwellen für das Antwort-Tor mit `--sweep-gate` nur am Kalibrierungsteil wählen und am Holdout bestätigen.
+- Referenzwerte (historisch): R@10 1,00 · MRR 0,785 · Passagen 45 % · Abstention-Signal 8/8 · 18/18 Tests zum Messzeitpunkt. Der aktuelle Teststand steht in der CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) und in `pm/STATUS.md`. MRR liegt unter dem Ziel 0,80 (Backlog B-010).
 - Datei-Recall ist **kein** Nachweis für Antwortqualität.
 
 ## 6. Wissensgraph (optional)
@@ -173,7 +212,16 @@ python3 wikitila_graph.py build
 python3 wikitila.py --root <ordner> build
 ```
 
-Der Graph ist **Navigation** (path/explain), nie Belegquelle. Erster Lauf dauert (≈0,3 Dokumente/s); vor dem Start Laufzeit nennen und klarstellen, dass die Suche ohne Graph trägt. `graph.json` wird beim Build überschrieben — vorher sichern.
+Der Graph ist **Navigation** (path/explain), nie Belegquelle. Erster Lauf dauert (≈0,3 Dokumente/s mit Ollama); vor dem Start Laufzeit nennen und klarstellen, dass die Suche ohne Graph trägt. `graph.json` wird beim Build überschrieben — vorher sichern. `run` endet mit Exit 1, wenn Dokumente scheiterten (Zähler und Fehlerarten in `graphify-out/wikitila_run_summary.json`).
+
+Ohne Ollama geht ein OpenAI-kompatibles Backend — nur mit ausdrücklicher Freigabe des Owners:
+
+```bash
+python3 wikitila_graph.py run --backend openai --url https://api.anbieter.de/v1 --model <modell> \
+    --extra-json '{"thinking": {"type": "disabled"}}' --allow-cloud
+```
+
+`--allow-cloud` bestätigt, dass der Kopf jedes Dokuments den Rechner verlässt; ohne den Schalter endet der Aufruf mit Exit 2. `--dry-run` zeigt den Plan (Backend, Dokumente, geschätzte Dauer) ohne Aufruf. Reasoning-Modelle: Reasoning über `--extra-json` abschalten. Nachweis danach: `status` zeigt Entitäts-Zuordnungen > 0 und keinen Graph-Hinweis.
 
 ## 7. Fallstricke
 
@@ -181,3 +229,27 @@ Der Graph ist **Navigation** (path/explain), nie Belegquelle. Erster Lauf dauert
 - Decision-Modelle sind **keine** Ranker/Antwort-Tore (gemessen schlechter) — höchstens Pflege-Lint-Kandidaten.
 - Negativ-Teststichwörter („Pinterest“, „Snapchat“ …) nie in indexierte Doku schreiben — danach sind sie im Korpus „vorhanden“ und die lexikalische Abstention erkennt sie nicht mehr.
 - Der Index enthält Volltext → `.wikitila/` bleibt in `.gitignore`.
+- `check` endet seit 0.5.0 mit Exit 1 bei Drift (vorher 0 und nur Text) — Skripte, die 0 erwarten, anpassen.
+- Versteckte Ordner sind seit 0.5.0 nicht im Index. Ein Generator-Ordner wie `.wikitila-parts/` fällt beim ersten `build` als „entfernt“ aus dem Index: ihn sichtbar anlegen oder in `[corpus] include_hidden` eintragen.
+
+## 8. Eintrittsblock für den Vault (kopierfertig)
+
+Diesen Block in `AGENTS.md` oder `CLAUDE.md` des Ziel-Ordners einfügen (nur mit Owner-Freigabe). Er hält für jede Sitzung fest, wie gesucht und wie geschrieben wird — ohne ihn sehen Agenten die Konventionen nicht, und ein Vault verliert wöchentlich Suchqualität.
+
+```text
+LLM-Wikitila — Suche und Schreibpflicht in diesem Ordner
+- Suchen: python3 wikitila.py --root . search "Frage" -k 5 --json   (unter Windows: python oder py -3)
+  Vor belastbaren Antworten: wikitila.py --root . check (Exit 0 = aktuell, Exit 1 = erst build).
+- Antwortvertrag: Jede Aussage mit Datei, Überschrift und Originalpassage belegen.
+  Status: belegt · widersprüchlich · belegt_gueltigkeit_unbestaetigt · nicht_belegt
+  (nicht_belegt heißt „nicht belastbar belegt“, nie „existiert nicht“).
+  belegt nicht blind vertrauen: unmatched_terms, top1_missing_terms und term_coverage lesen;
+  fehlt ein Begriff oder passt die Passage nicht zur Frage, selbst Abstention erklären.
+  score ist ein Rangwert, keine Confidence.
+- Schreiben: Jede neue Markdown-Datei beginnt mit Frontmatter: title und description als flache
+  Zeilen, description in Anführungszeichen (ein unquotierter Doppelpunkt bricht YAML); empfohlen
+  status, type, tags. Nach dem Schreiben: wikitila.py --root . lint <datei>.
+- Dokument ist überholt: im Frontmatter superseded_by auf die Nachfolgerin setzen.
+- Nie: Negativ-Teststichwörter in indexierte Doku schreiben; automatisch erzeugte Antworten
+  ungeprüft als neues Wissen zurückschreiben; .wikitila/ committen.
+```

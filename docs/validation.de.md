@@ -1,6 +1,6 @@
 # Validierung (Deutsch)
 
-Die Abnahme läuft über einen **selbst angelegten Fragenkatalog** (JSONL), gemessen mit `validate_catalog.py` auf drei Ebenen. Ein separates externes Golden Set ist nicht nötig — der Katalog ist die Abnahme und wächst bei neuen Erkenntnissen.
+Die Abnahme läuft über einen **selbst angelegten Fragenkatalog** (JSONL), gemessen mit `validate_catalog.py` auf fünf Ebenen. Ein separates externes Golden Set ist nicht nötig — der Katalog ist die Abnahme und wächst bei neuen Erkenntnissen.
 
 ## Katalog-Schema (eine Frage je Zeile)
 
@@ -48,6 +48,57 @@ python3 wikitila.py --root . coverage "Welche Safe Zones gelten für Pinterest?"
 
 Die Note ist deterministisch (Ko-Lokation der Query-Begriffe im selben Chunk) und ersetzt keine Semantik — sie macht die Abstention des Agenten belegbar.
 
+## Ziele gehören zum Vault
+
+Bisher galt für jeden Vault: Jeder positiv/authority-Fall muss unter den Top-k stehen, sonst scheitert das Gate. Auf einem großen Vault ist das nicht haltbar (Partnerinstallation: R@10 0,97 und 0,89, MRR 0,65 und 0,62) — dort war das Gate unbrauchbar. Seit 0.5.0 gehört die Unterschranke zum Vault:
+
+```bash
+python3 validate_catalog.py --root . --catalog golden_catalog.jsonl --gate --min-r10 0.95 --min-mrr 0.70
+```
+
+- `--min-r10 X` (Vorgabe 1.00): Datei-Recall@k muss X erreichen.
+- `--min-mrr X` (Vorgabe: keine Prüfung): MRR muss X erreichen.
+- Der Weg: Die erste Messung ist die Baseline des Vaults. Ziele festhalten (im Katalog-Ordner oder in der Doku des Vaults) und bei jeder Änderung gegen die Baseline messen, nicht gegen eine feste Zahl für alle Vaults.
+- `--json` liefert alle Werte als ein Objekt (mit `--gate` auch `gate` mit `bestanden` und `verletzt`), für Verläufe und Automation.
+
+## Katalog teilen: Kalibrierung und Holdout
+
+Schwellen und Ziele, die am selben Katalog gewählt werden, an dem sie gemessen werden, sagen nichts über die Wirkung. So entstanden die Schwellen in der Partnerinstallation: 4 von 10 Negativ-Fällen abgefangen, 0 Fehl-Abstentionen — eine Obergrenze, kein Beleg. Deshalb teilen:
+
+```bash
+python3 validate_catalog.py --catalog golden_catalog.jsonl --split --out-dir katalog/ [--holdout 0.2] [--seed 20261130]
+# -> katalog/golden_catalog.kalibrierung.jsonl und katalog/golden_catalog.holdout.jsonl
+```
+
+Deterministisch (Seed), geschichtet nach `kind`: Jede Art mit mindestens zwei Fällen ist im Holdout vertreten, sonst bleibt ihr einziger Fall in der Kalibrierung. Vereinigung und Reihenfolge bleiben erhalten, nichts geht verloren oder doppelt. Am Kalibrierungsteil wählen, am Holdout nur bestätigen — ein Holdout, an dem gedreht wurde, ist keiner mehr.
+
+## Verfehlte Fälle erklären
+
+`--explain` ordnet jeden Fall, der verfehlt wird oder nicht auf Rang 1 landet, in eine Klasse ein. Je Klasse ein anderer Hebel:
+
+| Klasse | Bedeutung | Hebel |
+|---|---|---|
+| `nicht_im_index` | keine der erwarteten Dateien ist indexiert | Scope, Ignore-Datei, Pfad |
+| `vokabular` | kein Abschnitt der Datei trifft die Frage: Die wörtlichen Begriffe fehlen (welche, steht dabei) | Synonym, Register-Alias, Komposita, Überschriften |
+| `fenster` | die Datei trifft die Frage, aber keiner ihrer Abschnitte steht unter den besten 60 | BM25-Gewichte, Fenster, Chunking |
+| `ranking` | im Fenster, andere Dateien stehen davor | Register, Dateiname, Graph-Booster |
+
+Dazu steht da, auf welchem BM25-Platz der beste Abschnitt der Datei liegt. Erst erklären, dann einen Hebel wählen, dann an Kalibrierung und Holdout messen — Ranking-Änderungen nie nur am Demo-Korpus abnehmen.
+
+## Antwort-Tor kalibrieren
+
+Die Regel des Antwort-Tors (ADR-008) ist Opt-in. `--sweep-gate` misst auf einem Katalog ein Raster für drei Regelvarianten und nennt je Zelle, wie viele Negativ-Fälle abgefangen und wie viele positiv/authority-Fälle fälschlich abgewiesen werden:
+
+```bash
+python3 validate_catalog.py --root . --catalog golden_catalog.kalibrierung.jsonl --sweep-gate
+```
+
+- **R1** — die Regel im Suchpfad: unbekannter Begriff ab Länge L, Abdeckung unter C.
+- **R2** — *unerklärter* fremder Begriff: Das Lexikon des Index (über `fts5vocab` temporär gelesen, die Indexdatei bleibt unverändert) kennt weder einen Nachbarn noch eine Zerlegung in zwei bekannte Teile. So trennt sich „Börsenkurs“ (fremd) von einer Umschreibung wie „Werbespruch“ statt „Slogan“.
+- **R3** — Anteil der bekannten Begriffe, die im Top-1-Ergebnis fehlen (ab zwei bekannten).
+
+Der Sweep trifft dieselbe Entscheidung wie die Regel im Suchpfad; ein Test hält beide gleich. Vorgabe werden nur Zellen ohne Fehl-Abstention, und nur nach Bestätigung am Holdout. Bis dahin bleibt der Default aus, und Agenten lesen `unmatched_terms` und `term_coverage`.
+
 ## Referenz-Messwerte (AGANTILA-Vault, 50-Fälle-Katalog)
 
 | Ebene | Wert |
@@ -57,7 +108,7 @@ Die Note ist deterministisch (Ko-Lokation der Query-Begriffe im selben Chunk) un
 | Abstention-Signal auf Negativ-Fällen | 8/8 |
 | Unit-Tests | 18/18 zum Messzeitpunkt; der aktuelle Stand steht in der CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) und in `pm/STATUS.md` |
 
-**Zielabgleich:** R@10 erfüllt das Ziel ≥ 0,95. MRR 0,785 liegt **unter** dem Ziel 0,80 — offener Punkt im Backlog (`pm/BACKLOG.md`, B-010).
+**Zielabgleich:** Diese Werte stammen aus einer Zeit, in der die Ziele für alle Vaults gleich waren. Seit 0.5.0 gehören die Ziele zum Vault (siehe oben): Die erste Messung ist die Baseline, `--min-r10` und `--min-mrr` prüfen sie. Damals erfüllte R@10 das Ziel ≥ 0,95. MRR 0,785 liegt **unter** dem Ziel 0,80 — offener Punkt im Backlog (`pm/BACKLOG.md`, B-010).
 
 **Reproduzierbarkeit:** Die Referenzwerte stammen aus dem privaten Vault und sind aus dem Repo nicht nachmessbar. Die Werkzeugkette selbst lässt sich mit dem Demo-Korpus prüfen (läuft auch in der CI):
 

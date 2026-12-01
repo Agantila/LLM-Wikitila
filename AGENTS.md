@@ -39,6 +39,10 @@ Begründung: [ADR-001](pm/adr/ADR-001-verbindliche-designentscheidungen.md) und 
 - Laufzeitcode nur mit der Standardbibliothek. Optionale Pakete nur in `wikitila_graph.py` oder hinter Schaltern.
 - Ein Lesefehler ist keine Löschung: Unlesbare Dateien und Ordner bleiben mit letztem Stand im Index und werden gemeldet ([ADR-012](pm/adr/ADR-012-unlesbares-bleibt-im-index.md)).
 - Die Graph-Schnittstelle ist der POSIX-relative Pfad, Entitäts-Knoten tragen `file_type: rationale` ([ADR-010](pm/adr/ADR-010-graph-schnittstelle-posix-rationale.md)).
+- Jeder Fehlzustand ist signalisiert: Exit-Code, JSON-Feld oder Warnung. `check` und `doctor` enden bei Befund mit Exit 1; mit `--json` steht auf stdout nur das Objekt ([ADR-007](pm/adr/ADR-007-check-exit-code-bei-drift.md)).
+- Das Antwort-Tor bleibt bei Vorgabe signalbasiert (ADR-005). Die Regel (`[rank] abstain_min_len`) ist Opt-in; Schwellen werden zur Vorgabe nur nach Kalibrierung und Holdout ([ADR-008](pm/adr/ADR-008-antwort-tor-opt-in.md)).
+- Der Graph-Aufbau läuft mit Ollama; ein Cloud-Backend nur mit `--allow-cloud`, Schlüssel nie auf der Kommandozeile ([ADR-009](pm/adr/ADR-009-graph-backend-openai-kompatibel.md)).
+- Ein Scope für Index und Graph: Versteckte Einträge (Name mit führendem Punkt) sind standardmäßig aus, `include_hidden` ist die Ausnahme ([ADR-011](pm/adr/ADR-011-ein-scope-versteckte-eintraege.md)).
 
 ## 4. Gates (vor jedem Commit)
 
@@ -84,6 +88,7 @@ type: decision | learning | pitfall | reference
 - Fehler für Nutzer: `WikitilaError` mit verständlicher Meldung (Exit-Code 2), kein Traceback.
 - Wer ändert, was `build` aus einer unveränderten Datei erzeugt (`parse_doc`, `chunk_text`, Felder in `files`/`t`), erhöht `INDEX_FORMAT` in `wikitila.py` ([ADR-006](pm/adr/ADR-006-indexformat-version.md)).
 - Neue Konfigurationsschlüssel immer in `DEFAULTS` und `config.example.toml` eintragen — `check_cfg` prüft Typen gegen `DEFAULTS` und warnt bei Unbekanntem.
+- Schwellen, Gewichte und Ziele nie am Katalog wählen, an dem sie gemessen werden: Kalibrierung und Holdout trennen (`validate_catalog.py --split`); Ranking-Änderungen am Owner-Katalog messen, nicht nur am Demo-Korpus.
 - Relative Pfade in Index und Graph sind immer POSIX (`/`), auf jedem Betriebssystem: Schreibseite `rel_posix()` in `wikitila_graph.py`, Leseseite normalisiert mit `src_norm()`.
 - Jeder Datei-Zugriff mit `encoding="utf-8"`; die CLI stellt stdout und stderr in `main()` auf UTF-8. Subprozesse in Tests mit `encoding="utf-8"`.
 - Tests: Temp-Ordner über `neues_verzeichnis(self)` anlegen (räumt erst, nachdem Verbindungen geschlossen sind). Unlesbarkeit und Fehler durch Patchen von `read_source` und `walk` nachstellen, nicht per `chmod`. Was unter Windows nicht nachstellbar ist (Symlinks ohne Recht, `chmod 000`), überspringt mit begründetem `skipUnless` oder `skipIf`.
@@ -96,13 +101,14 @@ type: decision | learning | pitfall | reference
 
 | Datei | Zweck |
 |---|---|
-| `wikitila.py` | build · search · coverage · status · manifest · check · eval · lint · embed |
-| `wikitila_graph.py` | optionale Graphify-Extraktion (Ollama), Graph-Aufbau, `migrate-cache` |
-| `validate_catalog.py` | Messung auf drei Ebenen (Recall, Passage, Negativ/Coverage) |
+| `wikitila.py` | init · build · search · coverage · status · manifest · check · doctor · eval · lint · embed |
+| `wikitila_graph.py` | optionale Graphify-Extraktion (Ollama oder OpenAI-kompatibel), Graph-Aufbau, `migrate-cache` |
+| `validate_catalog.py` | Messung auf fünf Ebenen, Ziele je Vault, `--explain`, `--sweep-gate`, `--split` |
 | `test_wikitila.py` | Unit-Tests auf synthetischem Korpus (eine Gate-Datei) |
 | `test_wikitila_graph.py` | Tests für `wikitila_graph.py` mit Stubs, von `test_wikitila.py` geladen |
 | `tools/bench.py` | Perf-Messung auf synthetischen Korpora (100 · 1.000 · 10.000 Dateien), zur Release-Checkliste |
-| `install.sh`, `wikitila` | Installer und Wrapper, wählen den Interpreter selbst (`PYTHON` → `python3` → `python` → `py -3`) |
+| `install.sh`, `wikitila`, `wikitila.cmd` | Installer (Hülle um `init`) und Wrapper, wählen den Interpreter selbst (`PYTHON` → `python3` → `python` → `py -3`) |
+| `pyproject.toml` | Python-Paket, vorbereitet und nicht veröffentlicht (Konsolen-Einstiege) |
 | `requirements-optional.txt` | gepinnte optionale Abhängigkeiten des Graphen |
 | `examples/demo-corpus/` | Mini-Ordner zum Beispielkatalog (CI) |
 | `review/` | Review-Metaprompt und Berichte |

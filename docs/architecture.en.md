@@ -17,8 +17,10 @@ LLM-Wikitila is a **local, evidence-oriented hybrid**: deterministic full-text s
 | **Authority register** | Canonical source, supersession, validity | `authority_register.json` (owner-curated) |
 | **Answer gate** | Four answer statuses + abstention signals | model-free, deterministic |
 | **Source manifest** | Coverage report | `manifest` → `.wikitila/source_manifest.json` |
-| **Index/source consistency** | Detect drift | `check` (new/changed/removed, unreadable) |
+| **Index/source consistency** | Detect drift | `check` (new/changed/removed, unreadable; exit 1 on drift) |
 | **Write side** | Frontmatter convention for new files | `lint` (required fields from `[lint]` in wikitila.toml, two tiers violation/note, same reading view as the index) |
+| **Setup** | set up a target folder idempotently | `init`: config, empty register, `.gitignore` entry, build, check, status |
+| **Health check** | index, register, graph and scope in one pass | `doctor` with stable codes, `--deep`, `--fix`, `--lint` |
 | **Knowledge graph** (optional) | Navigation, cross-references, lint candidates | Graphify + small local model, no thinking |
 
 From the frontmatter, the index reads only `title`, `description`, `status` and `superseded_by` — as flat `key: value` lines (no lists, no nesting). `tags`, `type` and other fields have no effect on search (they work e.g. in Obsidian). `lint` checks exactly this reading view: required fields (`require`) are parsed with the same logic as the build, so "lint-clean = index-optimal" holds by construction.
@@ -39,6 +41,9 @@ graphify-out/graph.json            .wikitila/index.db (one SQLite file)
 wikitila.py search "question"
    BM25 → filename → graph boost → authority register → answer gate
    Output: file, heading, original passages, flags, answer_status
+
+wikitila.py check · doctor · init
+   check: drift through exit code and JSON · doctor: findings with stable codes · init: idempotent setup
 ```
 
 ## Robustness
@@ -46,6 +51,9 @@ wikitila.py search "question"
 - **Unreadable entries stay in the index (ADR-012).** If reading a file or folder fails during `build` (locked, cloud placeholder offline, missing permissions), the entry keeps its last index state instead of disappearing; `removed` exists only for files that are certainly missing. The state is reported, not guessed: `build` warns on stderr, `status` shows a hint, `check` counts it as drift, `search` warns, and machine-readable it sits in the key `unreadable`.
 - **Operator errors are not an answer status.** A question without search terms (empty or stop words only) exits with 2 instead of a seemingly valid `nicht_belegt` (ADR-003). A locked index ("another build is still running") gets its own message.
 - These changes do not raise the index format: an upgrade costs only the incremental build (ADR-006).
+- **Signals instead of text (ADR-007).** `check` exits 1 on drift and returns its lists as JSON; `doctor` exits 1 on an issue. Every degraded state has an exit code, a JSON field or a warning — a finding that exists only in the text counts as not signalled.
+- **One scope for index and graph (ADR-011).** Hidden files and folders (name starting with a dot) are outside the index by default; `[corpus] include_hidden` takes individual names back. Before, a deleted note in `.trash/` answered as `belegt`.
+- **Index file for the owner only.** `build` sets mode 0600 on POSIX; the file contains full text.
 
 ## Graph interface
 
@@ -54,6 +62,7 @@ wikitila.py search "question"
 - **`source_file` is always POSIX-relative** (forward slash, relative to the folder), on every operating system — under Windows the paths used to carry backslashes and matched no indexed file. The index still reads old caches; `wikitila_graph.py migrate-cache` reports them and rewrites them with `--write`.
 - **Entity nodes carry `file_type: rationale`** instead of `concept`, a type Graphify does not know. The index recognizes entities in both forms; old caches remain readable.
 - **Diagnosis:** `status` reports document nodes with entity edges but no indexed file (path format or scope?) and the divergence between graph and index; `--json` carries them under `graph` (`present`, `documents`, `entity_edges`, `resolved_entity_edges`, `only_index`, `only_graph`).
+- **Selectable backend (ADR-009):** `run` and `bench` speak Ollama (default) or an OpenAI-compatible chat-completions backend. A host outside localhost requires `--allow-cloud` (otherwise exit 2, before any document leaves the machine); the key comes from an environment variable. Up to three attempts per document, invalid JSON is repaired once; `graphify-out/wikitila_run_summary.json` holds counts and error types.
 - **Limit:** the cache key contains the platform's own path form. After a change of operating system, `run` extracts again.
 
 ## Design decisions (with measurement evidence)
@@ -75,3 +84,5 @@ wikitila.py search "question"
 | `nicht_belegt` | No reliable answer in the repository |
 
 Signals for the agent: `unmatched_terms` (term missing from the whole corpus), `top1_missing_terms` (term missing from the top-1 result), `term_coverage`/`uncovered` (coverage grade: which term has no co-located evidence in the same chunk — analogous to Auto Ontology's `check_answerable`), `bm25_top` (raw relevance value), `trace` (resolved register rules and the answer gate's reason), and `superseded_in_results`/`resolved_by_authority` (is a superseded file in the results, and does every one of them also have its successor in the results — then `widersprüchlich` is a visibly resolved supersession, not an unexplained contradiction). Near-topic questions ("safe zones for Pinterest") cannot be rejected lexically without semantics — the agent decides the abstention based on these signals; the coverage grade makes it verifiable. Check coverage without ranking first with `wikitila.py coverage "question"`.
+
+**Answer gate rule (ADR-008, opt-in).** With `[rank] abstain_min_len` (default 0 = off) a question becomes `nicht_belegt` when a term is unknown to the index, long enough, and term coverage is below `abstain_max_coverage`. The OR query of the search otherwise returns a hit for almost every question and therefore `belegt`. Thresholds belong to the vault: choose them on the calibration part of the catalog (`validate_catalog.py --split`, `--sweep-gate`), confirm them on the holdout.

@@ -3,11 +3,13 @@
 Aufruf: python3 -m unittest test_wikitila -v   (im Repo-Wurzelordner)
 Enthält die Graph-Tests aus test_wikitila_graph (Stubs für graphify und chat): eine Gate-Datei.
 """
-import json, os, subprocess, sys, tempfile, unittest
+import argparse, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 
+import validate_catalog as VC
 import wikitila as W
-from test_wikitila_graph import TestGraph  # noqa: F401  — muss im Namensraum stehen, damit unittest ihn findet
+from test_wikitila_graph import TestGraph, TestGraphBackend  # noqa: F401  — müssen im Namensraum stehen, damit unittest sie findet
 
 
 def make(root: Path, files: dict):
@@ -660,7 +662,7 @@ class TestHaertung(unittest.TestCase):
         self.assertEqual(W.load_cfg(self.root)["rank"]["superseded_factor"], 1)
 
     def test_config_beispiel_ist_gueltig(self):
-        import contextlib, io, shutil
+        import contextlib, io
         shutil.copy(HERE / "config.example.toml", self.root / "wikitila.toml")
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -787,7 +789,6 @@ class TestHaertung(unittest.TestCase):
 
     # ---------- P6/P7 Demo-Korpus und Katalog-Gate ----------
     def demo(self):
-        import shutil
         root = self.root / "demo"
         shutil.copytree(HERE / "examples/demo-corpus", root, ignore=shutil.ignore_patterns(".wikitila"))
         return root
@@ -1130,6 +1131,7 @@ JSON_KEYS = {   # Vertrag (AP 6): additive Änderungen bewusst hier pflegen
                "superseded_in_results", "resolved_by_authority"},
     "coverage": {"term_coverage", "uncovered", "uncovered_hint", "ms"},
     "lint --all": {"checked", "ok", "notes", "violations", "excluded", "unreadable", "files"},
+    "check": {"drift", "index_exists", "format_outdated", "counts", "new_changed", "removed", "unreadable"},   # 0.5.0 (ADR-007)
 }
 GRAPH_LEER = {"present": False, "documents": 0, "entity_edges": 0, "resolved_entity_edges": 0,   # ohne graph.json
               "only_index": 0, "only_graph": 0}
@@ -1163,7 +1165,8 @@ class TestJsonContract(unittest.TestCase):
         sr, _ = self.obj("search", "Zucchini Garten", "--json")
         cv, _ = self.obj("coverage", "Zucchini Garten", "--json")
         li, _ = self.obj("lint", "--all", "--json", rc=1)   # b.md ohne Frontmatter: Exit 1, trotzdem reines JSON
-        for name, o in (("build", b), ("status", s), ("search", sr), ("coverage", cv), ("lint --all", li)):
+        ck, _ = self.obj("check", "--json", rc=0)   # direkt nach dem Build: kein Drift, Exit 0
+        for name, o in (("build", b), ("status", s), ("search", sr), ("coverage", cv), ("lint --all", li), ("check", ck)):
             with self.subTest(befehl=name):
                 self.assertEqual(set(o), JSON_KEYS[name])
         self.assertEqual(m, json.loads((self.root / ".wikitila/source_manifest.json").read_text(encoding="utf-8")))
@@ -1613,6 +1616,383 @@ class TestBetrieb(unittest.TestCase):
                                    capture_output=True, env=env, timeout=60)
                 self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
                 self.assertIn(nadel.encode("utf-8"), r.stdout)
+
+
+class TestRelease050(unittest.TestCase):
+    """Release 0.5.0: Versteckte Einträge außerhalb des Scope (ADR-011), check per Exit-Code und JSON
+    (ADR-007), die Antwort-Tor-Regel als Opt-in (ADR-008), Indexdatei mit Modus 0600, init und doctor."""
+
+    def setUp(self):
+        self.root = neues_verzeichnis(self)
+        make(self.root, {"sichtbar.md": "# Sichtbar\n\nMarmelade im Garten mit genug Text für einen Abschnitt.\n",
+                         ".trash/alt.md": "# Alt\n\nMarmelade war gestern da, mit genug Text für einen Abschnitt.\n",
+                         ".obsidian/notiz.md": "# Obsidian\n\nKonfiguration des Vaults mit genug Text für einen Abschnitt.\n",
+                         "doku/.versteckt.md": "# Drin\n\nVersteckte Notiz über Tomaten mit genug Text für einen Abschnitt.\n",
+                         "doku/.config.json": "{}\n", ".graphifyignore": "Archiv/\n"})
+        self.cfg = W.load_cfg(self.root)
+
+    def paths(self):
+        with contextlib_closing(W.connect(self.root, self.cfg)) as c:
+            return sorted(p for (p,) in c.execute("select path from files"))
+
+    def demo(self):
+        root = neues_verzeichnis(self) / "demo"
+        shutil.copytree(HERE / "examples/demo-corpus", root, ignore=shutil.ignore_patterns(".wikitila"))
+        return root
+
+    # ---------- ADR-011: versteckte Einträge ----------
+
+    def test_versteckte_sind_standardmaessig_aus_dem_scope(self):
+        """Eine gelöschte Notiz in .trash/ antwortete bisher als belegt. Jetzt bleiben versteckte Dateien und
+        Ordner außerhalb von Index, Suche und lint, und das Manifest zählt sie in einer eigenen Kategorie."""
+        stille(W.cmd_build, self.root, self.cfg)
+        self.assertEqual(self.paths(), ["sichtbar.md"])
+        _, out, _ = stille(W.cmd_manifest, self.root, self.cfg, argparse.Namespace(json=True))
+        m = json.loads(out)
+        self.assertEqual(m["totals"]["excluded_hidden"], 5)   # .trash und .obsidian als Ordner, drei Dateien; .wikitila/ zählt weiter als ignoriert
+        self.assertEqual(m["excluded_hidden_by_ext"], {"(Ordner)": 2, "(none)": 1, ".json": 1, ".md": 1})
+        with contextlib_closing(W.connect(self.root, self.cfg)) as c:
+            res = W.search(c, self.cfg, "Marmelade", 5)
+            self.assertEqual([h["path"] for h in res["results"]], ["sichtbar.md"])
+            self.assertEqual(W.search(c, self.cfg, "Tomaten", 5)["results"], [])
+        _, out, _ = stille(W.cmd_lint, self.root, self.cfg, argparse.Namespace(all=True, json=True, path=None))
+        self.assertEqual([f["path"] for f in json.loads(out)["files"]], ["sichtbar.md"])
+
+    def test_include_hidden_nimmt_einzelne_namen_zurueck(self):
+        make(self.root, {"wikitila.toml": '[corpus]\ninclude_hidden = [".trash", ".git"]\n',
+                         ".git/x.md": "# Git\n\nText mit genug Worten für einen Abschnitt im Git-Ordner.\n",
+                         ".trash/.innen.md": "# Innen\n\nNoch ein Text mit genug Worten für einen Abschnitt hier drin.\n"})
+        stille(W.cmd_build, self.root, W.load_cfg(self.root))
+        p = self.paths()
+        self.assertIn(".trash/alt.md", p)
+        self.assertNotIn(".obsidian/notiz.md", p)   # nicht genannt
+        self.assertNotIn(".trash/.innen.md", p)    # der Ordner ist frei, die Datei darin nicht
+        self.assertNotIn(".git/x.md", p)           # .git bleibt immer draußen, auch wenn genannt
+
+    # ---------- ADR-007: check ----------
+
+    def test_check_endet_bei_drift_mit_exit_1(self):
+        """Vor 0.5.0 endete check immer mit Exit 0; Aufrufer, die nur den Exit-Code kennen, hielten einen
+        driftenden Index für gesund. Ohne Index, bei Änderung und bei Löschung: Exit 1. Im Gleiche: Exit 0."""
+        r = cli("--root", str(self.root), "check", "--json")
+        j = json.loads(r.stdout)
+        self.assertEqual((r.returncode, j["drift"], j["index_exists"]), (1, True, False))
+        self.assertEqual(j["new_changed"], ["sichtbar.md"])
+        cli("--root", str(self.root), "build")
+        r = cli("--root", str(self.root), "check", "--json")
+        self.assertEqual((r.returncode, json.loads(r.stdout)["drift"]), (0, False))
+        (self.root / "sichtbar.md").unlink()
+        make(self.root, {"neu.md": "# Neu\n\nFrischer Text über Zucchini mit genug Worten für einen Abschnitt.\n"})
+        r = cli("--root", str(self.root), "check")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Drift erkannt", r.stdout)
+        r = cli("--root", str(self.root), "check", "--json")
+        j = json.loads(r.stdout)
+        self.assertEqual((r.returncode, j["new_changed"], j["removed"]), (1, ["neu.md"], ["sichtbar.md"]))
+        self.assertEqual(j["counts"], {"scope": 1, "indexed": 1, "new_changed": 1, "removed": 1, "unreadable": 0})
+
+    # ---------- ADR-008: Antwort-Tor-Regel ----------
+
+    def test_antwort_tor_regel_ist_opt_in(self):
+        """Mit der Vorgabe ändert sich kein Antwortstatus (10 von 10 Negativ-Fällen im Partner-Vault waren
+        belegt, ADR-005 bleibt in Kraft). Mit abstain_min_len wird ein unbekannter Begriff bei geringer
+        Abdeckung zu nicht_belegt; die Ergebnisse bleiben sichtbar."""
+        root = self.demo()
+        cli("--root", str(root), "build")
+        frage = ("--root", str(root), "search", "Was kostet das Produkt in Zimbabwe?", "--json")
+        positiv = ("--root", str(root), "search", "Welche Farbe ist die Akzentfarbe der Marke?", "--json")
+        r = cli(*frage)
+        j = json.loads(r.stdout)
+        self.assertEqual((r.returncode, j["answer_status"], j["unmatched_terms"]), (0, "belegt", ["kostet", "produkt", "zimbabwe"]))
+        self.assertEqual(json.loads(cli(*positiv).stdout)["answer_status"], "belegt")
+        (root / "wikitila.toml").write_text("[rank]\nabstain_min_len = 7\n", encoding="utf-8")
+        j = json.loads(cli(*frage).stdout)
+        self.assertEqual(j["answer_status"], "nicht_belegt")
+        self.assertIn("unbekannter Begriff im Index", j["trace"]["gate"])   # der erste unbekannte Begriff ab Mindestlänge
+        self.assertTrue(j["results"])   # nicht_belegt heißt nicht „existiert nicht“: die Treffer bleiben sichtbar
+        self.assertEqual(json.loads(cli(*positiv).stdout)["answer_status"], "belegt")
+        # Nahe am Thema (Begriff unbekannt, Abdeckung 0,8): die Regel greift nicht, der Agent entscheidet.
+        # Die Frage bleibt ASCII: Im Kodierungs-Gate sind keine Argumente mit Umlauten möglich (siehe TestBetrieb).
+        j = json.loads(cli("--root", str(root), "search", "Welche Safe Zones gelten bei Pinterest Anzeigen?", "--json").stdout)
+        self.assertEqual(j["answer_status"], "belegt")
+        (root / "wikitila.toml").write_text("[rank]\nabstain_min_len = 7\nabstain_max_coverage = 1.0\n", encoding="utf-8")
+        j = json.loads(cli("--root", str(root), "search", "Welche Safe Zones gelten bei Pinterest Anzeigen?", "--json").stdout)
+        self.assertEqual(j["answer_status"], "nicht_belegt")
+
+    # ---------- Indexdatei nur für den Eigentümer ----------
+
+    @unittest.skipIf(os.name == "nt", "unter Windows gibt es keinen Dateimodus")
+    def test_indexdatei_nur_fuer_den_eigentuemer(self):
+        db = self.root / ".wikitila" / "index.db"
+        _, _, err = stille(W.cmd_build, self.root, self.cfg)
+        self.assertEqual(db.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("0600", err)   # eine neue Datei wird still gesichert
+        os.chmod(db, 0o644)
+        _, _, err = stille(W.cmd_build, self.root, self.cfg)
+        self.assertEqual(db.stat().st_mode & 0o777, 0o600)
+        self.assertIn("auf Modus 0600 gesetzt", err)
+
+    # ---------- init ----------
+
+    def test_init_ist_idempotent(self):
+        ziel = neues_verzeichnis(self) / "ziel"   # gibt es noch: init legt den Ordner an
+        r = cli("--root", str(ziel), "init", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        j = json.loads(r.stdout)
+        self.assertEqual((j["config_neu"], j["register_neu"], j["gitignore_neu"], j["drift"], j["hinweis"]),
+                         (True, True, False, False, None))
+        self.assertEqual(set(j), {"ordner", "config_neu", "register_neu", "gitignore_neu", "build", "check",
+                                  "status", "drift", "hinweis"})
+        self.assertEqual((ziel / "wikitila.toml").read_bytes(), (HERE / "config.example.toml").read_bytes())
+        self.assertEqual(json.loads((ziel / "authority_register.json").read_text(encoding="utf-8"))["entries"], [])
+        self.assertTrue((ziel / ".wikitila" / "index.db").exists())
+        j = json.loads(cli("--root", str(ziel), "init", "--json").stdout)
+        self.assertEqual((j["config_neu"], j["register_neu"], j["gitignore_neu"]), (False, False, False))
+        (ziel / ".git").mkdir()   # Git-Repo: .wikitila/ gehört in die .gitignore, genau einmal
+        j = json.loads(cli("--root", str(ziel), "init", "--json").stdout)
+        self.assertTrue(j["gitignore_neu"])
+        j = json.loads(cli("--root", str(ziel), "init", "--json").stdout)
+        self.assertFalse(j["gitignore_neu"])
+        self.assertEqual((ziel / ".gitignore").read_text(encoding="utf-8").splitlines().count(".wikitila/"), 1)
+        r = cli("--root", str(ziel), "init")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Nächste Schritte", r.stdout)
+
+    def test_init_ohne_vorlagendatei(self):
+        """Installiertes Paket ohne config.example.toml: init schreibt die Konfiguration aus den Vorgaben.
+        Gültiges TOML, gleiche Schlüssel und Werte wie DEFAULTS."""
+        import tomllib
+        with mock.patch.object(W, "__file__", str(neues_verzeichnis(self) / "wikitila.py")):
+            r = cli("--root", str(self.root), "init", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(json.loads(r.stdout)["config_neu"])
+        self.assertEqual(tomllib.loads((self.root / "wikitila.toml").read_text(encoding="utf-8")), W.DEFAULTS)
+
+    def test_init_text_und_drift_nach_build(self):
+        r = cli("--root", str(self.root), "init")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("eingerichtet", r.stdout)
+        self.assertNotIn("weichen direkt nach dem Build ab", r.stdout)
+
+    # ---------- doctor ----------
+
+    def doctor(self, *args, root=None):
+        r = cli("--root", str(root or self.root), "doctor", "--json", *args)
+        j = json.loads(r.stdout)
+        self.assertEqual(set(j) - {"fix"}, {"ok", "python", "sqlite", "findings"})
+        self.assertTrue(all(set(b) == {"level", "code", "message", "hint"} for b in j["findings"]))
+        return r.returncode, {b["code"] for b in j["findings"]}, j
+
+    def test_doctor_ohne_befund(self):
+        clean = neues_verzeichnis(self)
+        make(clean, {"a.md": "---\ntitle: A\ndescription: \"A.\"\n---\n# A\n\nText mit genug Worten für einen Abschnitt.\n",
+                     ".graphifyignore": ""})
+        cli("--root", str(clean), "build")
+        rc, codes, j = self.doctor(root=clean)
+        self.assertEqual((rc, codes, j["ok"]), (0, set(), True))
+        rc, codes, j = self.doctor("--deep", "--lint", root=clean)
+        self.assertEqual((rc, codes), (0, set()))
+
+    def test_doctor_index_fehlt_und_fix(self):
+        rc, codes, j = self.doctor()
+        self.assertEqual(rc, 1)
+        self.assertIn("INDEX_FEHLT", codes)
+        self.assertEqual([b["code"] for b in j["findings"] if b["level"] == "befund"], ["INDEX_FEHLT"])
+        self.assertNotIn("fix", j)
+        rc, codes, j = self.doctor("--fix")
+        self.assertEqual((rc, j["ok"], j["fix"]["art"]), (0, True, "Vollneubau"))
+        self.assertEqual(self.paths(), ["sichtbar.md"])
+
+    def test_doctor_zuordnung_beschaedigt_und_fix(self):
+        stille(W.cmd_build, self.root, self.cfg)
+        with contextlib_closing(sqlite3.connect(self.root / ".wikitila" / "index.db")) as c:
+            c.execute("delete from chunks where cid = (select min(cid) from chunks)"); c.commit()
+        rc, _, j = self.doctor()
+        self.assertEqual((rc, [b["code"] for b in j["findings"] if b["level"] == "befund"]), (1, ["CHUNKS_INKONSISTENT"]))
+        rc, codes, j = self.doctor("--fix")
+        self.assertEqual((rc, codes, j["ok"]), (0, {"SCOPE_VERSTECKT"}, True))
+        with contextlib_closing(W.connect(self.root, self.cfg)) as c:
+            self.assertEqual(c.execute("select count(*) from t").fetchone()[0],
+                             c.execute("select count(*) from chunks").fetchone()[0])
+
+    def test_doctor_format_veraltet(self):
+        stille(W.cmd_build, self.root, self.cfg)
+        with contextlib_closing(sqlite3.connect(self.root / ".wikitila" / "index.db")) as c:
+            c.execute("update meta set v='1' where k='format'"); c.commit()
+        rc, _, j = self.doctor()
+        self.assertEqual((rc, [b["code"] for b in j["findings"] if b["level"] == "befund"]), (1, ["FORMAT_VERALTET"]))
+
+    def test_doctor_hinweise(self):
+        """Hinweise ändern den Exit-Code nicht: unbekannter Schlüssel, Register-Pfad, Graph, Schreibseite,
+        versteckte Dateien. Ein Cloud-Laufwerk im Pfad ist ebenfalls nur ein Hinweis."""
+        stille(W.cmd_build, self.root, self.cfg)
+        (self.root / "wikitila.toml").write_text('[rank]\nschluessel_falsch = 1\n', encoding="utf-8")
+        (self.root / "authority_register.json").write_text(json.dumps({"entries": [{
+            "canonical": "gibt/es/nicht.md", "authority_confirmed": True}]}), encoding="utf-8")
+        (self.root / "graphify-out").mkdir()
+        (self.root / "graphify-out" / "graph.json").write_text(json.dumps({
+            "nodes": [{"id": "d1", "file_type": "document", "source_file": "fremd/x.md"},
+                      {"id": "e1", "file_type": "rationale", "entity_type": "tool", "source_file": "fremd/x.md"}],
+            "links": [{"source": "d1", "target": "e1"}]}), encoding="utf-8")
+        rc, codes, j = self.doctor("--lint")
+        self.assertEqual(rc, 0)
+        self.assertEqual(j["ok"], True)
+        self.assertTrue({"KONFIG_UNBEKANNT", "REGISTER_PFAD_FEHLT", "GRAPH_PFADE", "LINT_VERSTOSSE", "SCOPE_VERSTECKT"} <= codes)
+        self.assertTrue(all(b["hint"] for b in j["findings"]))
+        cloud = neues_verzeichnis(self) / "OneDrive" / "Vault"
+        make(cloud, {"a.md": "# A\n\nText mit genug Worten für einen Abschnitt hier.\n", ".graphifyignore": ""})
+        self.assertIn("CLOUD_ORDNER", self.doctor(root=cloud)[1])
+
+    @unittest.skipIf(os.name == "nt", "unter Windows gibt es keinen Dateimodus")
+    def test_doctor_index_rechte(self):
+        stille(W.cmd_build, self.root, self.cfg)
+        os.chmod(self.root / ".wikitila" / "index.db", 0o644)
+        rc, codes, _ = self.doctor()
+        self.assertEqual((rc, "INDEX_RECHTE" in codes), (0, True))
+
+
+class TestMessung050(unittest.TestCase):
+    """validate_catalog.py in 0.5.0: Ziele je Vault, Erklärung verfehlter Fälle, JSON, der Sweep für das
+    Antwort-Tor (ADR-008) und der Split in Kalibrierung und Holdout."""
+
+    def setUp(self):
+        self.root = neues_verzeichnis(self) / "demo"
+        shutil.copytree(HERE / "examples/demo-corpus", self.root, ignore=shutil.ignore_patterns(".wikitila"))
+        cli("--root", str(self.root), "build")
+        self.vc = [sys.executable, str(HERE / "validate_catalog.py"), "--root", str(self.root)]
+        self.katalog = str(HERE / "golden_catalog.example.jsonl")
+
+    def messen(self, *args, katalog=None, rc=0):
+        r = subprocess.run(self.vc + ["--catalog", katalog or self.katalog, *args], capture_output=True, encoding="utf-8")
+        self.assertEqual(r.returncode, rc, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        return r
+
+    def katalog_datei(self, fälle: list[dict]) -> str:
+        pfad = neues_verzeichnis(self) / "katalog.jsonl"
+        pfad.write_text("".join(json.dumps(f, ensure_ascii=False) + "\n" for f in fälle), encoding="utf-8")
+        return str(pfad)
+
+    def test_json_und_text_zeigen_dieselben_zahlen(self):
+        j = json.loads(self.messen("--json").stdout)
+        self.assertEqual(set(j), {"katalog", "index", "recall", "passagen", "coverage", "negativ", "antwortstatus"})
+        self.assertEqual((j["katalog"]["gesamt"], j["recall"]["r10"], j["recall"]["mrr"]), (7, 1.0, 1.0))
+        r = self.messen("--gate")
+        self.assertIn("R@10 1.00", r.stdout)
+        self.assertIn("GATE: bestanden", r.stdout)
+        j = json.loads(self.messen("--gate", "--json").stdout)
+        self.assertEqual((j["gate"]["bestanden"], j["gate"]["verletzt"]), (True, []))
+
+    def test_ziele_gehoeren_zum_vault(self):
+        """Bisher scheiterte das Gate an jedem verfehlten Fall und war auf einem großen Vault unbrauchbar.
+        Mit --min-r10 gehört die Unterschranke zum Vault; ohne Angabe gilt weiter: jeder Fall muss treffen."""
+        halb = self.katalog_datei([{"q": "Welche Farbe ist die Akzentfarbe der Marke?", "kind": "positiv",
+                                    "expect": ["doku/brand_tokens.md"]},
+                                   {"q": "Wo steht das Rezept fuer Kuchenteig?", "kind": "positiv",
+                                    "expect": ["gibt/es/nicht.md"]}])
+        self.messen("--gate", "--min-r10", "0.5", katalog=halb, rc=0)
+        r = self.messen("--gate", "--min-r10", "0.6", katalog=halb, rc=1)
+        self.assertIn("Datei-Recall@10 0.50 unter 0.60", r.stdout)
+        self.messen("--gate", katalog=halb, rc=1)
+        self.messen("--gate", "--min-mrr", "0.99")
+        r = self.messen("--gate", "--min-mrr", "1.01", rc=1)
+        self.assertIn("MRR 1.000 unter 1.01", r.stdout)
+
+    def test_erklaerung_ordnet_verfehlte_faelle_ein(self):
+        """Je Klasse ein anderer Hebel: nicht_im_index (Scope), vokabular (Synonym, Alias, Komposita),
+        fenster (die Datei trifft die Frage, aber kein Abschnitt unter den besten 60), ranking (im Fenster,
+        andere Dateien davor)."""
+        # fenster: 70 Dateien mit vielen Treffern drängen die erwartete Datei mit einem Treffer aus dem Fenster.
+        # Sie verdrängen im selben Korpus auch die alte Preisdatei bei „Preis Starter Paket“: ebenfalls fenster.
+        for i in range(70):
+            make(self.root, {f"laerm/wherei{i}.md": "# Laerm\n\n" + "Starter Preis Paket " * 30 + "\n"})
+        make(self.root, {"doku/leise_suche.md": "# Leise Suche\n\nStarter Preis Paket\n"})
+        cli("--root", str(self.root), "build")
+        katalog = self.katalog_datei([
+            {"q": "Wo steht das Rezept fuer Kuchenteig?", "kind": "positiv", "expect": ["gibt/es/nicht.md"]},
+            {"q": "Welche Schrift nutzt die Anzeige im Tutorial?", "kind": "positiv", "expect": ["doku/brand_tokens.md"]},
+            {"q": "Preis Starter Paket", "kind": "positiv", "expect": ["doku/preise_alt.md"]},
+            {"q": "Starter Preis Paket", "kind": "positiv", "expect": ["doku/leise_suche.md"]}])
+        r = self.messen("--explain", katalog=katalog)
+        paare = re.findall(r"\[(\w+)\] (?:verfehlt|Rang \d+)\s+«(.+?)»", r.stdout)
+        klassen = {frage: klasse for klasse, frage in paare}
+        self.assertEqual(klassen, {"Wo steht das Rezept fuer Kuchenteig?": "nicht_im_index",
+                                   "Welche Schrift nutzt die Anzeige im Tutorial?": "ranking",
+                                   "Preis Starter Paket": "fenster", "Starter Preis Paket": "fenster"})
+        self.assertIn("nicht_im_index 1 · vokabular 0 · fenster 2 · ranking 1", r.stdout)
+        j = json.loads(self.messen("--explain", "--json", katalog=katalog).stdout)
+        leise = next(e for e in j["erklaerung"] if e["expect"] == ["doku/leise_suche.md"])
+        self.assertGreater(leise["bester_abschnitt"], 60)
+        self.assertNotIn("erklaerung", json.loads(self.messen("--json").stdout))   # nur auf Wunsch
+
+    def test_sweep_trifft_dieselbe_entscheidung_wie_die_regel(self):
+        """Der Sweep sagt voraus, was die Regel im Suchpfad tut: Für jede geprüfte Zelle von R1 stimmt die
+        Abstention aus den Signalen mit einer echten Suche unter genau dieser Konfigulation überein.
+        Dazu: Länge 5 erzeugt am Demo-Korpus eine Fehl-Abstention, Länge 7 keine."""
+        j = json.loads(self.messen("--sweep-gate", "--json").stdout)["sweep"]
+        self.assertEqual((j["negativ_basis"], j["positiv"]), (2, 5))
+        zelle = lambda L, C: next(z for z in j["R1"] if z["L"] == L and z["C"] == C)
+        self.assertEqual((zelle(5, 1.01)["neg"], zelle(5, 1.01)["fp"]), (2, 2))   # „farbe“ und „tutorial“ sind unbekannt
+        self.assertTrue(all(z["fp"] == 0 for z in j["R1"] if z["L"] == 7))
+        gold = VC.load_catalog(self.katalog)
+        with contextlib_closing(W.connect(self.root, W.load_cfg(self.root), create=False)) as c:
+            for L, C in ((5, 0.5), (7, 0.5), (7, 1.01), (9, 0.34)):
+                cfg = W.merge(W.DEFAULTS, {"rank": {"abstain_min_len": L, "abstain_max_coverage": C}})
+                for g in gold:
+                    voll = W.search(c, cfg, g["q"], 10)
+                    basis = W.search(c, W.merge(W.DEFAULTS, {}), g["q"], 10)["answer_status"]
+                    s = {"unmatched": voll["unmatched_terms"], "coverage": voll["term_coverage"],
+                         "abstain": basis == "nicht_belegt"}
+                    self.assertEqual(voll["answer_status"] == "nicht_belegt", s["abstain"] or VC.tor_r1(s, L, C),
+                                     (L, C, g["q"]))
+        self.assertTrue(VC.tor_r2({"unmatched": ["x"], "unerklärt": ["kakaoröstung"], "coverage": 0.0}, 7, 0.5))
+        self.assertFalse(VC.tor_r2({"unmatched": ["x"], "unerklärt": ["kakaoröstung"], "coverage": 0.8}, 7, 0.5))
+        self.assertTrue(VC.tor_r3({"bekannt": 3, "top1_missing": ["a", "b"]}, 0.5))   # zwei von drei fehlen: 0,67
+        self.assertFalse(VC.tor_r3({"bekannt": 3, "top1_missing": ["a", "b"]}, 0.8))
+        self.assertFalse(VC.tor_r3({"bekannt": 1, "top1_missing": ["a"]}, 0.5))   # ein einziger Begriff trägt nicht
+
+    def test_lexikon_unterscheidet_fremdbegriff_und_umschreibung(self):
+        """R2: „Werbespruch“ statt „Slogan“ ist eine Umschreibung, kein fremder Begriff, wenn das Lexikon
+        einen Nachbarn kennt; ein Kompositum aus bekannten Teilen zählt ebenfalls als erklärt. Der
+        Wortschatz wird über eine temporäre Tabelle gelesen: Die Indexdatei bleibt unverändert."""
+        root = neues_verzeichnis(self)
+        make(root, {"a.md": "# Werbung\n\nWerbung für Kakao und Röstung, mit genug Text für einen Abschnitt.\n",
+                    "b.md": "# Preise\n\nWerbesprüche für Kakaoröstung im Garten, mit genug Text für einen Abschnitt.\n"})
+        stille(W.cmd_build, root, W.load_cfg(root))
+        db = root / ".wikitila" / "index.db"
+        vor = hashlib.sha1(db.read_bytes()).hexdigest()
+        with contextlib_closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as c:
+            lex = VC.Lexikon(c)
+            self.assertTrue(lex.bekannt("werbung"))
+            self.assertFalse(lex.bekannt("börsenkurs"))
+            self.assertTrue(lex.nachbar("werbesprueche"))    # Nachbar: werbesprüche (ein Zeichen getauscht)
+            self.assertFalse(lex.nachbar("ukulele"))
+            self.assertTrue(lex.zerlegbar("kakaoröstung"))    # kakao + röstung
+            self.assertFalse(lex.zerlegbar("börsenkurs"))
+            self.assertEqual(lex.unerklärt(["börsenkurs", "kakaoröstung", "werbesprueche", "ein"]),
+                             ["börsenkurs", "ein"])
+        self.assertEqual(hashlib.sha1(db.read_bytes()).hexdigest(), vor)
+        self.assertEqual(VC.levenshtein("katz", "katze", 2), 1)
+        self.assertEqual(VC.levenshtein("ab", "xyz", 1), 2)
+
+    def test_split_ist_deterministisch_und_geschichtet(self):
+        out = [neues_verzeichnis(self) for _ in range(2)]
+        for o in out:
+            self.messen("--split", "--out-dir", str(o), "--holdout", "0.4")
+        a, b = (o / "golden_catalog.example.holdout.jsonl" for o in out)
+        self.assertEqual(a.read_bytes(), b.read_bytes())
+        kal = (out[0] / "golden_catalog.example.kalibrierung.jsonl").read_text(encoding="utf-8")
+        original = [json.loads(z) for z in Path(self.katalog).read_text(encoding="utf-8").splitlines()]
+        teile = [[json.loads(z) for z in text.splitlines()] for text in (kal, a.read_text(encoding="utf-8"))]
+        self.assertEqual(sorted(map(json.dumps, teile[0] + teile[1])), sorted(map(json.dumps, original)))   # nichts verloren, nichts doppelt
+        for teil in teile:   # Reihenfolge wie im Katalog
+            self.assertEqual([original.index(g) for g in teil], sorted(original.index(g) for g in teil))
+        je_art = lambda text, art: sum(1 for z in text.splitlines() if json.loads(z)["kind"] == art)
+        self.assertEqual((je_art(a.read_text(encoding="utf-8"), "positiv"), je_art(a.read_text(encoding="utf-8"), "authority"),
+                          je_art(a.read_text(encoding="utf-8"), "negativ")), (1, 1, 1))
+        self.assertEqual((je_art(kal, "positiv"), je_art(kal, "authority"), je_art(kal, "negativ")), (2, 1, 1))
+        self.messen("--split", rc=2)   # ohne --out-dir
+        self.messen("--split", "--out-dir", str(out[0]), "--holdout", "1.5", rc=2)
 
 
 class TestRankingB010(unittest.TestCase):

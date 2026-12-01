@@ -10,12 +10,13 @@
 | `maternion/ling-3.0-tiny:8b` | `ollama pull maternion/ling-3.0-tiny:8b` | Wissensgraph (optional) |
 | Graphify + networkx | `python3 -m pip install -r requirements-optional.txt` (gepinnt: `graphifyy==0.4.16`, `networkx==3.6.1`; PyPI-Name **graphifyy**, Import `graphify`) | Wissensgraph (optional) |
 | `embeddinggemma:latest` + `numpy` | nur bei Embedding | Embedding (optional, Vorgabe: aus) |
+| Python-Paket (optional) | `python3 -m pip install -e .` im Klon; vorbereitet, nicht auf PyPI veröffentlicht | Konsolen-Einstiege `llm-wikitila`, `llm-wikitila-graph`, `llm-wikitila-validate` |
 
 Die Suche selbst braucht nur Python ≥ 3.11. Alles in `requirements-optional.txt` dient allein dem Wissensgraphen (`wikitila_graph.py`); die Versionen sind gepinnt, Dependabot schlägt Aktualisierungen vor.
 
 ## Schritt für Schritt
 
-**Schritt 1 — Repo bereitstellen.** Dieses Verzeichnis klonen/kopieren. Der Ziel-Ordner (Projekt-/Second-Brain-Ordner) bleibt unverändert — LLM-Wikitila legt nur `.wikitila/` (Index) und `wikitila.toml` darin an.
+**Schritt 1 — Repo bereitstellen.** Dieses Verzeichnis klonen/kopieren. Der Ziel-Ordner (Projekt-/Second-Brain-Ordner) bleibt unverändert — LLM-Wikitila legt nur `.wikitila/` (Index) und `wikitila.toml` darin an. Wer die Konsolen-Einstiege `llm-wikitila`, `llm-wikitila-graph` und `llm-wikitila-validate` möchte, installiert das Paket im Klon (`python3 -m pip install -e .`, ohne Abhängigkeiten; es ist vorbereitet und nicht auf PyPI veröffentlicht).
 
 **Schritt 2 — Einrichten (ein Befehl):**
 
@@ -26,6 +27,8 @@ Die Suche selbst braucht nur Python ≥ 3.11. Alles in `requirements-optional.tx
 Der Installer ist idempotent: er wählt einen Interpreter (`PYTHON` → `python3` → `python` → `py -3`, jeder durch einen echten Aufruf geprüft auf Python ≥ 3.11 mit sqlite3/FTS5 — `command -v` allein genügt nicht, siehe [Windows](#windows)), legt `wikitila.toml` und ein **leeres** `authority_register.json` an (falls nicht vorhanden; Aufbau der Einträge in `authority_register.example.json`), baut den Index, führt den Index-/Quellstand-Abgleich aus und nennt am Ende den gewählten Interpreter (`Interpreter: python3 (/usr/bin/python3)`).
 
 Anderer Interpreter: `PYTHON=/usr/bin/python3 ./install.sh …` oder `PYTHON="py -3" ./install.sh …` (gilt ebenso für den Wrapper `./wikitila`). Genügt der genannte Interpreter nicht (nicht gefunden, älter als 3.11, kein sqlite3/FTS5), bricht das Skript mit Exit 1 ab und nennt den Grund — es weicht nicht still auf einen anderen Interpreter aus. Ohne `PYTHON` prüft es `python3`, `python` und `py -3` und nennt bei Misserfolg alle geprüften Kandidaten mit Grund.
+
+`init` ist der Befehl dahinter und genügt auch allein: `python3 wikitila.py --root /pfad/zum/projekt-ordner init` (unter Windows `py -3 wikitila.py … init` oder `wikitila.cmd --root … init`). `install.sh` ist seit 0.5.0 nur noch die Hülle, die den Interpreter wählt. `init` ist idempotent, legt einen fehlenden Ziel-Ordner an und endet mit Exit 0, auch wenn direkt nach dem Build Drift bleibt (gleichzeitiger Schreiber) — das sagt es dann.
 
 **Schritt 3 — Ausschlüsse festlegen.** Im Ziel-Ordner `.graphifyignore` anlegen (gitignore-ähnliche Muster, z. B. `Archiv/`, `*Template_*.md`). Dieselbe Datei gilt für Suche und Graph.
 
@@ -45,7 +48,7 @@ python3 wikitila_graph.py build
 python3 wikitila.py --root /pfad/zum/projekt-ordner build
 ```
 
-Hinweis: Der erste Graph-Lauf dauert (rund 0,3 Dokumente je Sekunde, z. B. 1.250 Dokumente ≈ 68 Minuten) und ist fortsetzbar (Cache je Datei). `run` endet mit **Exit 1**, wenn Dokumente scheiterten, und nennt die erste Ursache auf der Konsole (`FERTIG n ok, m fehlgeschlagen, … — erste Ursache: … — Details in graphify-out/wikitila_run.log`); ein erneuter `run` setzt fort und nimmt nur Dateien ohne Cache. `.md`/`.txt`, das Graphify als `paper` einstuft, wird mit extrahiert. `wikitila_graph.py build` zählt auf: `Dokumente: N erkannt (davon K als paper geführt), X im Cache, Y ohne Cache; Z Dokument-Knoten angelegt`. Der Graph ist **Navigation**, nicht Belegquelle.
+Hinweis: Der erste Graph-Lauf dauert (rund 0,3 Dokumente je Sekunde, z. B. 1.250 Dokumente ≈ 68 Minuten) und ist fortsetzbar (Cache je Datei). Ohne Ollama geht auch ein OpenAI-kompatibles Backend (`--backend openai --url …`, nur mit `--allow-cloud`); Optionen, Datenschutz und Wiederholungen: [Betrieb und Pflege](operations.de.md#wissensgraph-backend-und-lauf). `run` endet mit **Exit 1**, wenn Dokumente scheiterten, und nennt die erste Ursache auf der Konsole (`FERTIG n ok, m fehlgeschlagen, … — erste Ursache: … — Details in graphify-out/wikitila_run.log`); ein erneuter `run` setzt fort und nimmt nur Dateien ohne Cache. `.md`/`.txt`, das Graphify als `paper` einstuft, wird mit extrahiert. `wikitila_graph.py build` zählt auf: `Dokumente: N erkannt (davon K als paper geführt), X im Cache, Y ohne Cache; Z Dokument-Knoten angelegt`. Der Graph ist **Navigation**, nicht Belegquelle.
 
 **Graph-Cache nach einem Upgrade: `migrate-cache`.** Bis 0.4.1 schrieb der Graph unter Windows Backslash-Pfade, und die Entitäts-Knoten trugen den Typ `concept`; beides passt nicht mehr zum Index (Entitäts-Zuordnungen bleiben niedrig) und Graphify warnt bei jedem Build (`… has invalid file_type 'concept' …`). `source_file` steht jetzt immer POSIX-relativ im Graph, Entitäts-Knoten tragen `file_type: rationale`. Der Unterbefehl berichtet und ändert nichts:
 
@@ -69,7 +72,9 @@ Unter Windows 11 ist `python3` häufig nur der Alias des Microsoft Store: `pytho
 ./wikitila --root "C:/pfad/zum/projekt-ordner" search "Ihre Frage" -k 5
 ```
 
-**Weg 2 — natives Python (cmd oder PowerShell).** Python von python.org bringt `python` und den Launcher `py` mit. `install.sh` (Bash) entfällt; alle Befehle dieser Doku funktionieren mit `python` oder `py -3` statt `python3` und `--root C:/…`:
+**Weg 2 — natives Python (cmd oder PowerShell).** Python von python.org bringt `python` und den Launcher `py` mit. `install.sh` (Bash) entfällt; alle Befehle dieser Doku funktionieren mit `python` oder `py -3` statt `python3` und `--root C:/…`. Zum Einrichten: `py -3 wikitila.py --root "C:/pfad/zum/projekt-ordner" init`.
+
+**Weg 3 — `wikitila.cmd`.** Für cmd und PowerShell ohne Bash: `wikitila.cmd --root "C:/pfad/zum/projekt-ordner" status` wählt `py -3`, dann `python`; `PYTHON` überschreibt (darf Argumente enthalten, z. B. `PYTHON="py -3"`).
 
 ```bat
 python wikitila.py --root "C:/pfad/zum/projekt-ordner" build
@@ -98,7 +103,8 @@ Den so bereitgestellten Interpreter kann man `install.sh` und dem Wrapper mit `P
 ```bash
 python3 wikitila.py --root . status      # Index-Stand
 python3 wikitila.py --root . manifest    # Coverage-Report (Scope, Ausschlüsse)
-python3 wikitila.py --root . check       # Index-/Quellstand-Abgleich (kein Drift?)
+python3 wikitila.py --root . check       # Index-/Quellstand-Abgleich (kein Drift? seit 0.5.0 Exit 1 bei Drift)
+python3 wikitila.py --root . doctor      # Gesundheitsprüfung: Index, Register, Graph, Scope (Exit 1 bei Befund)
 python3 wikitila.py --root . coverage "Frage"   # Antwortabdeckung vorab (Coverage-Note)
 python3 -m unittest test_wikitila        # Selbsttests (synthetischer Korpus, ohne Netz)
 ```
@@ -107,6 +113,9 @@ python3 -m unittest test_wikitila        # Selbsttests (synthetischer Korpus, oh
 
 | Symptom | Ursache | Lösung |
 |---|---|---|
+| `check` endet mit Exit 1 | Index und Quellstand weichen ab (seit 0.5.0; vorher meldete `check` Drift nur im Text) | `build`, dann `check` wiederholen; Listen mit `check --json` |
+| `FEHLER: … liegt nicht auf diesem Rechner … --allow-cloud` (wikitila_graph.py) | Cloud-Backend ohne Freigabe | nur freigeben, wenn der Kopf jedes Dokuments den Rechner verlassen darf (siehe Betrieb und Pflege) |
+| Nach dem Upgrade auf 0.5.0 fehlen Dateien im Index | sie liegen in einem versteckten Ordner (seit 0.5.0 außerhalb des Scope) | gewollt? sonst `[corpus] include_hidden` oder den Ordner sichtbar anlegen |
 | `python3` meldet nur „Python was not found“ (Windows) | `python3` ist der Alias des Microsoft Store, kein Python | `python` oder `py -3` verwenden; `install.sh` und `./wikitila` wählen selbst (Abschnitt [Windows](#windows)); Python von python.org oder über `uv` |
 | `FEHLER: kein geeigneter Python-Interpreter gefunden …` (`install.sh`, `./wikitila`) | keiner der Kandidaten genügt (Version < 3.11, kein sqlite3/FTS5, nur Store-Stub) | Meldung nennt alle geprüften Kandidaten mit Grund; `PYTHON=/pfad/zu/python3.11+` setzen |
 | `no such module: fts5` | Python ohne FTS5 | anderes Python ≥ 3.11, z. B. `PYTHON=/usr/bin/python3` |

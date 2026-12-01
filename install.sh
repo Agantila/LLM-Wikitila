@@ -5,8 +5,9 @@
 #   PYTHON=/usr/bin/python3 ./install.sh …    anderer Interpreter (Python >= 3.11 mit sqlite3/FTS5); genügt er nicht, bricht der Installer ab
 #   PYTHON="py -3" ./install.sh …             Interpreter mit Argument (Windows-Python-Launcher)
 #
-# Was er tut: einen geeigneten Python-Interpreter wählen, wikitila.toml und authority_register.json
-# anlegen (falls nicht vorhanden), Suchindex bauen und den Index-/Quellstand-Abgleich ausführen.
+# Was er tut: einen geeigneten Python-Interpreter wählen und `wikitila.py init` aufrufen (dünne Hülle).
+# init legt wikitila.toml und authority_register.json an (falls nicht vorhanden), trägt .wikitila/ in die
+# .gitignore eines Git-Repos ein, baut den Index, gleicht ab und zeigt den Status.
 set -euo pipefail
 
 TARGET="${1:-.}"
@@ -76,50 +77,9 @@ finde_interpreter() {
 }
 
 finde_interpreter
-
 mkdir -p "$TARGET"
-cd "$TARGET"
 
-if [ ! -f wikitila.toml ]; then
-    cp "$SCRIPT_DIR/config.example.toml" wikitila.toml
-    echo "wikitila.toml angelegt (aus config.example.toml)"
-fi
-if [ ! -f authority_register.json ]; then
-    # Leeres Register statt der Beispiel-Einträge: die zeigen auf Demo-Pfade, die es hier nicht gibt.
-    cat > authority_register.json <<'JSON'
-{
-  "version": "1.0",
-  "convention": "authority_confirmed=false heißt Vorschlag; nur der menschliche Owner setzt true und ändert authority/canonical/supersedes. Aufbau der Einträge: authority_register.example.json im LLM-Wikitila-Repo.",
-  "entries": []
-}
-JSON
-    echo "authority_register.json angelegt (leer — Aufbau siehe authority_register.example.json, docs/authority-register.de.md)"
-fi
-
-# Der Index enthält Volltext: in Git-Repos .wikitila/ in die .gitignore des Ziel-Ordners aufnehmen (ADR-003)
-if [ -d .git ] && ! grep -qxF '.wikitila/' .gitignore 2>/dev/null; then
-    printf '\n# LLM-Wikitila-Index (Volltext, nie committen)\n.wikitila/\n' >> .gitignore
-    echo ".wikitila/ in .gitignore eingetragen"
-fi
-
-echo "== Index bauen =="
-"${PY[@]}" "$SCRIPT_DIR/wikitila.py" --root . build
-echo "== Index-/Quellstand-Abgleich =="
-"${PY[@]}" "$SCRIPT_DIR/wikitila.py" --root . check
-echo "== Status =="
-"${PY[@]}" "$SCRIPT_DIR/wikitila.py" --root . status
-
-cat <<EOF
-
-LLM-Wikitila ist installiert. Nächste Schritte:
-  1. authority_register.json befüllen (kanonische Quellen je Thema, siehe docs/authority-register.de.md)
-  2. Suche testen:
-       $PY_LABEL <pfad-zu-wikitila.py> --root . search "Ihre Frage" -k 5
-  3. Schreibseite prüfen (Frontmatter-Konvention, siehe [lint] in wikitila.toml):
-       $PY_LABEL <pfad-zu-wikitila.py> --root . lint --all
-  4. Optional den Wissensgraphen bauen (benötigt Ollama + Graphify, siehe docs/installation.de.md)
-  5. Validierung mit einem Fragenkatalog: docs/validation.de.md
-
-Interpreter: $PY_LABEL ($PY_WO)
-Der Wrapper ./wikitila wählt auf dieselbe Weise (PYTHON, dann python3, python, "py -3"); bei Bedarf: PYTHON="py -3" ./wikitila --root . status
-EOF
+# Die Installationslogik liegt in Python (wikitila.py init): idempotent, für jede Plattform und getestet.
+# Das Skript wählt nur den Interpreter und reicht durch.
+echo "Interpreter: $PY_LABEL ($PY_WO)"
+"${PY[@]}" "$SCRIPT_DIR/wikitila.py" --root "$TARGET" init

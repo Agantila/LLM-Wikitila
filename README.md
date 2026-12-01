@@ -24,14 +24,15 @@ Details und Messgrenzen: [docs/benefits.de.md](docs/benefits.de.md) · [docs/val
 
 ```bash
 # 1. In einem Projekt-Ordner einrichten (idempotent)
-./install.sh /pfad/zum/projekt-ordner
+./install.sh /pfad/zum/projekt-ordner          # oder: python3 wikitila.py --root <ordner> init (unter Windows: wikitila.cmd)
 
 # 2. Suchen (rund 20 ms)
 python3 wikitila.py --root /pfad/zum/projekt-ordner search "Wie hoch ist der Preis?" -k 5
 
 # 3. Coverage und Aktualität prüfen
 python3 wikitila.py --root /pfad/zum/projekt-ordner manifest
-python3 wikitila.py --root /pfad/zum/projekt-ordner check
+python3 wikitila.py --root /pfad/zum/projekt-ordner check      # Exit 0 = aktuell, Exit 1 = Drift
+python3 wikitila.py --root /pfad/zum/projekt-ordner doctor     # Gesundheitsprüfung: Index, Register, Graph, Scope
 
 # 4. Schreibseite prüfen (Frontmatter-Konvention neuer Dateien)
 python3 wikitila.py --root /pfad/zum/projekt-ordner lint --all
@@ -50,11 +51,13 @@ Für KI-Agenten: [docs/agentic-setup.de.md](docs/agentic-setup.de.md) — Instal
 
 ```
 LLM-Wikitila/
-├── wikitila.py                # Hauptwerkzeug: build · search · coverage · status · manifest · check · lint · eval · embed
-├── wikitila_graph.py          # optional: lokale Graphify-Extraktion (Ollama, ohne Thinking)
-├── validate_catalog.py        # Validierung gegen einen Fragenkatalog (3 Messebenen)
+├── wikitila.py                # Hauptwerkzeug: init · build · search · coverage · status · manifest · check · lint · doctor · eval · embed
+├── wikitila_graph.py          # optional: Graphify-Extraktion (Ollama oder OpenAI-kompatibel, ohne Thinking), migrate-cache
+├── validate_catalog.py        # Validierung gegen einen Fragenkatalog (5 Messebenen, Ziele je Vault, Split, Sweep)
 ├── test_wikitila.py           # Unit-Tests (synthetischer Korpus, ohne Netz/Ollama)
-├── install.sh                 # Installer für einen Ziel-Ordner (wählt den Interpreter selbst)
+├── install.sh, wikitila, wikitila.cmd  # Installer (Hülle um `init`) und Wrapper; wählen den Interpreter selbst
+├── pyproject.toml            # Python-Paket (vorbereitet, nicht veröffentlicht: pip install -e .)
+├── tools/bench.py            # Perf-Messung auf synthetischen Korpora (Release-Checkliste)
 ├── requirements-optional.txt  # optionale Abhängigkeiten des Wissensgraphen (gepinnt)
 ├── config.example.toml        # Beispielkonfiguration (→ wikitila.toml)
 ├── authority_register.example.json  # Vorlage für das Authority-Register

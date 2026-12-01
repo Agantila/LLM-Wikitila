@@ -17,4 +17,15 @@ Danke für dein Interesse. Kurzfassung (Details für Menschen und KI-Agenten in 
 
 Die verbindlichen Designentscheidungen ([ADR-001](pm/adr/ADR-001-verbindliche-designentscheidungen.md)): kein Vector-Store-Dienst, kein Modell im Laufzeitpfad, Laufzeit nur mit der Standardbibliothek. Wer daran etwas ändern will, legt ein neues ADR mit Messung vor.
 
+## Release-Checkliste
+
+Vor einem Schnitt (Version `X.Y.Z`):
+
+1. Alle Gates grün (oben), dazu die CI auf `ubuntu-latest` und `windows-latest` für genau diesen Stand.
+2. `python3 tools/bench.py` — Erstbuild, inkrementeller Build, `check`, Suche p50/p95 für 100 · 1.000 · 10.000 Dateien. Die Werte mit Datum im Release-Commit notieren (`pm/STATUS.md`).
+3. Version in `wikitila.py` (`__version__`) erhöhen, in `CHANGELOG.md` den Abschnitt aus `[Unreleased]` bilden. Der Abschnitt nennt Migrationsschritte (z. B. geändertes `INDEX_FORMAT`, geänderter Scope, neuer Exit-Code).
+4. Commit `release: X.Y.Z`, Tag `vX.Y.Z` (signiert, B-013), Push mit Tag — nur auf Auftrag des Owners.
+5. Release-Worktrees der Vaults umstellen (`git -C <release-worktree> checkout vX.Y.Z`), dort `build`, `check`, `doctor` und die Katalogmessung; Ergebnis in `pm/STATUS.md`.
+6. `pm/ROADMAP.md`, `pm/BACKLOG.md` und `pm/STATUS.md` nachziehen.
+
 Niemals echte Vault-Inhalte, Indizes (`.wikitila/`) oder Secrets in Issues, Tests oder Commits.

@@ -1,6 +1,6 @@
 # Validation (English)
 
-Acceptance runs on a **self-authored question catalog** (JSONL), measured with `validate_catalog.py` on three levels. A separate external golden set is not required — the catalog is the acceptance test and grows with new insights.
+Acceptance runs on a **self-authored question catalog** (JSONL), measured with `validate_catalog.py` on five levels. A separate external golden set is not required — the catalog is the acceptance test and grows with new insights.
 
 ## Catalog schema (one question per line)
 
@@ -48,6 +48,57 @@ python3 wikitila.py --root . coverage "What safe zones apply to Pinterest ads?"
 
 The grade is deterministic (co-location of query terms in the same chunk) and does not replace semantics — it makes the agent's abstention verifiable.
 
+## Targets belong to the vault
+
+So far the same held for every vault: every positiv/authority case must be among the top-k, otherwise the gate fails. On a large vault that is not tenable (partner installation: R@10 0.97 and 0.89, MRR 0.65 and 0.62) — there the gate was unusable. Since 0.5.0 the lower bound belongs to the vault:
+
+```bash
+python3 validate_catalog.py --root . --catalog golden_catalog.jsonl --gate --min-r10 0.95 --min-mrr 0.70
+```
+
+- `--min-r10 X` (default 1.00): file recall@k must reach X.
+- `--min-mrr X` (default: no check): MRR must reach X.
+- The way: the first measurement is the vault’s baseline. Record the targets (in the catalog folder or the vault’s documentation) and measure every change against the baseline, not against one fixed number for all vaults.
+- `--json` returns all values as one object (with `--gate` also `gate` with `bestanden` and `verletzt`), for trends and automation.
+
+## Splitting the catalog: calibration and holdout
+
+Thresholds and targets chosen on the same catalog they are measured on say nothing about the effect. That is how the thresholds in the partner installation came about: 4 of 10 negative cases caught, 0 false abstentions — an upper bound, not proof. Therefore split:
+
+```bash
+python3 validate_catalog.py --catalog golden_catalog.jsonl --split --out-dir catalog/ [--holdout 0.2] [--seed 20261130]
+# -> catalog/golden_catalog.kalibrierung.jsonl and catalog/golden_catalog.holdout.jsonl
+```
+
+Deterministic (seed), stratified by `kind`: every kind with at least two cases is represented in the holdout, otherwise its single case stays in the calibration. Union and order are preserved, nothing is lost or duplicated. Choose on the calibration part, only confirm on the holdout — a holdout that has been turned on is no longer one.
+
+## Explaining missed cases
+
+`--explain` classifies every case that is missed or does not land on rank 1. A different lever per class:
+
+| Class | Meaning | Lever |
+|---|---|---|
+| `nicht_im_index` | none of the expected files is indexed | scope, ignore file, path |
+| `vokabular` | no section of the file matches the question: the literal terms are missing (which ones is shown) | synonyms, register alias, compounds, headings |
+| `fenster` | the file matches the question, but none of its sections is among the best 60 | BM25 weights, window, chunking |
+| `ranking` | inside the window, other files come first | register, file name, graph booster |
+
+It also shows the BM25 rank of the file’s best section. Explain first, then choose a lever, then measure on calibration and holdout — never accept ranking changes on the demo corpus alone.
+
+## Calibrating the answer gate
+
+The answer gate rule (ADR-008) is opt-in. `--sweep-gate` measures a grid for three rule variants on a catalog and gives per cell how many negative cases are caught and how many positiv/authority cases are wrongly rejected:
+
+```bash
+python3 validate_catalog.py --root . --catalog golden_catalog.kalibrierung.jsonl --sweep-gate
+```
+
+- **R1** — the rule in the search path: unknown term from length L, coverage below C.
+- **R2** — *unexplained* foreign term: the lexicon of the index (read temporarily via `fts5vocab`, the index file stays unchanged) knows neither a neighbour nor a split into two known parts. This separates „Börsenkurs“ (foreign) from a paraphrase like „Werbespruch“ instead of „Slogan“.
+- **R3** — share of known terms missing from the top-1 result (from two known terms).
+
+The sweep makes the same decision as the rule in the search path; a test holds both equal. Defaults become only cells without false abstention, and only after confirmation on the holdout. Until then the default stays off, and agents read `unmatched_terms` and `term_coverage`.
+
 ## Reference measurements (AGANTILA vault, 50-question catalog)
 
 | Level | Value |
@@ -57,7 +108,7 @@ The grade is deterministic (co-location of query terms in the same chunk) and do
 | Abstention signal on negative cases | 8/8 |
 | Unit tests | 18/18 at measurement time; the current state is in the CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) and in `pm/STATUS.md` |
 
-**Target check:** R@10 meets the target ≥ 0.95. MRR 0.785 is **below** the target 0.80 — open backlog item (`pm/BACKLOG.md`, B-010).
+**Target check:** These values come from a time when the targets were the same for all vaults. Since 0.5.0 targets belong to the vault (see above): the first measurement is the baseline, `--min-r10` and `--min-mrr` check it. Back then R@10 met the target ≥ 0.95. MRR 0.785 is **below** the target 0.80 — open backlog item (`pm/BACKLOG.md`, B-010).
 
 **Reproducibility:** The reference values come from the private vault and cannot be re-measured from the repo. The tool chain itself can be checked with the demo corpus (also runs in CI):
 

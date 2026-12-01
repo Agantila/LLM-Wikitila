@@ -24,14 +24,15 @@ Details and measurement limits: [docs/benefits.en.md](docs/benefits.en.md) · [d
 
 ```bash
 # 1. Set up inside a project folder (idempotent)
-./install.sh /path/to/project-folder
+./install.sh /path/to/project-folder          # or: python3 wikitila.py --root <folder> init (under Windows: wikitila.cmd)
 
 # 2. Search (~20 ms)
 python3 wikitila.py --root /path/to/project-folder search "What is the current price?" -k 5
 
 # 3. Check coverage and freshness
 python3 wikitila.py --root /path/to/project-folder manifest
-python3 wikitila.py --root /path/to/project-folder check
+python3 wikitila.py --root /path/to/project-folder check      # exit 0 = current, exit 1 = drift
+python3 wikitila.py --root /path/to/project-folder doctor     # health check: index, register, graph, scope
 
 # 4. Check the write side (frontmatter convention for new files)
 python3 wikitila.py --root /path/to/project-folder lint --all
@@ -50,11 +51,13 @@ For AI agents: [docs/agentic-setup.en.md](docs/agentic-setup.en.md) — installa
 
 ```
 LLM-Wikitila/
-├── wikitila.py                # Main tool: build · search · coverage · status · manifest · check · lint · eval · embed
-├── wikitila_graph.py          # Optional: local Graphify extraction (Ollama, no thinking)
-├── validate_catalog.py        # Validation against a question catalog (3 measurement levels)
+├── wikitila.py                # Main tool: init · build · search · coverage · status · manifest · check · lint · doctor · eval · embed
+├── wikitila_graph.py          # Optional: Graphify extraction (Ollama or OpenAI-compatible, no thinking), migrate-cache
+├── validate_catalog.py        # Validation against a question catalog (5 levels, targets per vault, split, sweep)
 ├── test_wikitila.py           # Unit tests (synthetic corpus, no network/Ollama)
-├── install.sh                 # Installer for a target folder (selects the interpreter itself)
+├── install.sh, wikitila, wikitila.cmd  # installer (shell around `init`) and wrappers; select the interpreter themselves
+├── pyproject.toml            # Python package (prepared, not published: pip install -e .)
+├── tools/bench.py            # performance measurement on synthetic corpora (release checklist)
 ├── requirements-optional.txt  # optional dependencies of the knowledge graph (pinned)
 ├── config.example.toml        # Example configuration (→ wikitila.toml)
 ├── authority_register.example.json  # Template for the authority register

@@ -89,3 +89,11 @@ jobs:
           chmod +x "$STUB/python3"
           PATH="$STUB:$PATH" bash "$REPO/install.sh" . | tee "$TMP/install2.log"
           grep -Eq '^Interpreter: python( |$)' "$TMP/install2.log"
+      - name: wikitila.cmd (nur Windows)
+        if: runner.os == 'Windows'
+        run: |
+          # Einstieg für cmd und PowerShell ohne Git Bash, aufgerufen über cmd.exe gegen den Rauchtest-Ordner.
+          # Die äußeren Anführungszeichen sind nötig: cmd /c entfernt sonst das erste und das letzte.
+          WINREPO="$(cygpath -w "$GITHUB_WORKSPACE")"
+          WINZIEL="$(cygpath -w "$RUNNER_TEMP/ziel")"
+          cmd //c "\"\"$WINREPO\\wikitila.cmd\" --root \"$WINZIEL\" status\"" | grep -q "Dateien 1"
