@@ -8,7 +8,6 @@ Ausgaben (aus EINER Layout-Definition, dadurch immer synchron):
 Optional, nur für die Neu-Erzeugung nötig: pip install playwright && playwright install chromium
 """
 import json
-import sys
 from pathlib import Path
 
 OUT = Path(__file__).parent

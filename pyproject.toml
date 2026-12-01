@@ -1,0 +1,51 @@
+# Python-Paket (vorbereitet, nicht veröffentlicht: Entscheidung E13 vom 2026-12-01).
+# Keine Abhängigkeiten: Die Suche läuft allein mit der Standardbibliothek ab 3.11.
+# Die optionalen Pakete des Graphen stehen in requirements-optional.txt.
+#
+#   pip install -e .                      (im Klon: Konsolen-Einstiege llm-wikitila, llm-wikitila-graph, llm-wikitila-validate)
+#   python -m build                       (Rad bauen, braucht das Paket `build`)
+#
+# Die Version steht allein in wikitila.py (__version__); das Paket liest sie dort.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-wikitila"
+dynamic = ["version"]
+description = "Lokale, belegbare Suche plus Wissensgraph für Markdown-Ordner: SQLite FTS5, Antwortvertrag, nur Standardbibliothek"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {file = "LICENSE"}
+authors = [{name = "Agantila"}]
+keywords = ["search", "full-text", "fts5", "knowledge-graph", "second-brain", "markdown", "llm"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Natural Language :: German",
+    "Natural Language :: English",
+    "OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Text Processing :: Indexing",
+]
+
+[project.optional-dependencies]
+pdf = ["pypdf>=5,<7"]
+
+[project.scripts]
+llm-wikitila = "wikitila:main"
+llm-wikitila-graph = "wikitila_graph:main"
+llm-wikitila-validate = "validate_catalog:main"
+
+[tool.setuptools]
+py-modules = ["wikitila", "wikitila_extract", "wikitila_graph", "validate_catalog"]
+
+[tool.setuptools.dynamic]
+version = {attr = "wikitila.__version__"}

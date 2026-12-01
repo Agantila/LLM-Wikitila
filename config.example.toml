@@ -2,13 +2,18 @@
 # Kopieren nach <ordner>/wikitila.toml. Alle Werte sind optional, es gelten die Vorgaben aus wikitila.py.
 
 [corpus]
-include_ext = [".md", ".txt"]
+include_ext = [".md", ".txt", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".csv", ".tsv", ".rtf", ".pdf"]
 # gitignore-ähnliche Muster. Vorgabe: dieselbe Datei, die Graphify nutzt.
 ignore_file = ".graphifyignore"
-extra_ignore = [".wikitila/", "graphify-out/"]
+extra_ignore = [".wikitila/", "graphify-out/", "~$*"]
+include_hidden = []         # versteckte Dateien und Ordner (Name mit führendem Punkt) sind standardmäßig aus dem Index;
+                            # hier einzelne Namen zurückholen, z. B. [".wikitila-parts"]. .git bleibt immer draußen.
+max_file_bytes = 600000     # Größengrenze für Textdateien (.md, .txt, .csv, .tsv, .rtf) in Bytes
+max_binary_bytes = 26214400 # Größengrenze für Binärcontainer (.docx/.xlsx/.pptx/.odt/.ods/.odp/.pdf): 25 MB
+max_extracted_chars = 600000 # Zeichengrenze für extrahierten Text pro Office-/PDF-Dokument
 
 [index]
-db = ".wikitila/index.db"   # Volltext-Index: in .gitignore des Ordners aufnehmen
+db = ".wikitila/index.db"   # Volltext-Index: in .gitignore des Ordners aufnehmen; build setzt den Modus 0600 (nur Eigentümer)
 max_chunk_chars = 450      # kleine Abschnitte nach Überschrift, liefern kurze Fundstellen
 min_chunk_chars = 40
 
@@ -20,6 +25,11 @@ rrf_k = 60
 stem_prefix = true         # "Anzeigen" findet "Anzeige": Wortstamm-Präfix bei Wörtern ab 7 Zeichen
 superseded_factor = 0.8    # Dateien mit superseded_by im Frontmatter rutschen nach hinten
 chunks_per_file = 1        # wie viele Chunk-Treffer je Datei in den Score eingehen; 1 gemessen am besten (3: MRR −0,08)
+abstain_min_len = 0        # Antwort-Tor-Regel (ADR-008), Opt-in: 0 = aus. Sonst: ein im Index unbekannter Begriff ab
+                            # dieser Länge plus Term-Abdeckung unter abstain_max_coverage ergibt nicht_belegt.
+                            # Schwellen erst am Kalibrierungs- und Holdout-Katalog messen (validate_catalog.py --sweep-gate).
+abstain_max_coverage = 0.5
+passage_widen = 0          # Kontext-Erweiterung (Opt-in, 0 = aus): ±N Nachbar-Chunks derselben Datei überlappungsfrei anfügen
 
 [graph]
 use_links = true           # Link-Graph aus Dateinamen, Wikilinks, Markdown-Links, ADR-Nummern (ohne LLM)

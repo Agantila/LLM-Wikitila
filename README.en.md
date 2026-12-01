@@ -2,7 +2,7 @@
 
 **Fast, evidence-backed search + local knowledge graph for any project folder** — no vector store, no cloud, no model in the runtime path.
 
-LLM-Wikitila makes a project folder (second brain, documentation folder, Markdown vault) searchable in seconds and returns **evidence-backed answers instead of mere hits**: file, heading, and the original passage, with authority, supersession, and freshness checks. An optional local knowledge graph (Graphify + a small local model) adds navigation and cross-references — it is never the source of truth for answers.
+LLM-Wikitila makes a project folder (second brain, documentation folder, Markdown vault) searchable in seconds and returns **evidence-backed answers instead of mere hits**: file, heading, and the original passage, with authority, supersession, and freshness checks. Beyond Markdown and plain text, **standard Office file types are indexed directly** — Word, Excel, PowerPoint (`.docx`/`.xlsx`/`.pptx`), LibreOffice (`.odt`/`.ods`/`.odp`), CSV/TSV, and RTF with zero extra dependencies, and PDF with the optional `pypdf` package. An optional local knowledge graph (Graphify + a small local model) adds navigation and cross-references — it is never the source of truth for answers.
 
 > Deutsche Version: [README.md](README.md)
 
@@ -24,14 +24,15 @@ Details and measurement limits: [docs/benefits.en.md](docs/benefits.en.md) · [d
 
 ```bash
 # 1. Set up inside a project folder (idempotent)
-./install.sh /path/to/project-folder
+./install.sh /path/to/project-folder          # or: python3 wikitila.py --root <folder> init (under Windows: wikitila.cmd)
 
 # 2. Search (~20 ms)
 python3 wikitila.py --root /path/to/project-folder search "What is the current price?" -k 5
 
 # 3. Check coverage and freshness
 python3 wikitila.py --root /path/to/project-folder manifest
-python3 wikitila.py --root /path/to/project-folder check
+python3 wikitila.py --root /path/to/project-folder check      # exit 0 = current, exit 1 = drift
+python3 wikitila.py --root /path/to/project-folder doctor     # health check: index, register, graph, scope
 
 # 4. Check the write side (frontmatter convention for new files)
 python3 wikitila.py --root /path/to/project-folder lint --all
@@ -44,15 +45,21 @@ Every answer carries `answer_status` (`belegt` · `widersprüchlich` · `belegt_
 For humans: [docs/installation.en.md](docs/installation.en.md) — prerequisites, step by step, troubleshooting.
 For AI agents: [docs/agentic-setup.en.md](docs/agentic-setup.en.md) — installation, usage, answer contract, and maintenance rules for agents (German: [docs/agentic-setup.de.md](docs/agentic-setup.de.md)).
 
+**Platform note:** The commands in this README use Linux/macOS notation (`python3`, `/path/…`). On Windows the interpreter is called `python` or `py -3` and paths read `C:/…`; `./install.sh` and `./wikitila` (Git Bash) select the interpreter themselves. Details: section [Windows](docs/installation.en.md#windows) in the installation guide.
+
 ## What's included
 
 ```
 LLM-Wikitila/
-├── wikitila.py                # Main tool: build · search · coverage · status · manifest · check · lint · eval · embed
-├── wikitila_graph.py          # Optional: local Graphify extraction (Ollama, no thinking)
-├── validate_catalog.py        # Validation against a question catalog (3 measurement levels)
-├── test_wikitila.py           # 49 unit tests (synthetic corpus, no network/Ollama)
-├── install.sh                 # Installer for a target folder
+├── wikitila.py                # Main tool: init · build · search · coverage · status · manifest · check · lint · doctor · eval · embed
+├── wikitila_extract.py        # Office/PDF text extraction (OOXML, ODF, CSV/TSV, RTF pure stdlib; PDF optional via pypdf)
+├── wikitila_graph.py          # Optional: Graphify extraction (Ollama or OpenAI-compatible, no thinking), migrate-cache, --consolidate
+├── validate_catalog.py        # Validation against a question catalog (5 levels, targets per vault, split, sweep)
+├── test_wikitila.py           # Unit tests (synthetic corpus, no network/Ollama)
+├── install.sh, wikitila, wikitila.cmd  # installer (shell around `init`) and wrappers; select the interpreter themselves
+├── pyproject.toml            # Python package (prepared, not published: pip install -e .)
+├── tools/bench.py            # performance measurement on synthetic corpora (release checklist)
+├── requirements-optional.txt  # optional dependencies of the knowledge graph (pinned)
 ├── config.example.toml        # Example configuration (→ wikitila.toml)
 ├── authority_register.example.json  # Template for the authority register
 ├── golden_catalog.example.jsonl     # Template for the question catalog
@@ -61,7 +68,7 @@ LLM-Wikitila/
 ├── CHANGELOG.md               # Version history
 ├── examples/demo-corpus/      # Synthetic mini folder for the example catalog (CI validation)
 ├── pm/                        # Project management: status, backlog, roadmap, plans, ADRs, memory, sessions
-├── .github/                   # CI (tests + demo validation), Dependabot, issue/PR templates
+├── .github/                   # CI (tests, static check, demo validation), Dependabot (Actions, pip), issue/PR templates
 ├── skills/llm-wikitila/       # Skill for AI agents (with reference)
 ├── diagrams/                  # Stack composition diagram (PNG + editable .excalidraw)
 ├── review/                    # Review meta-prompt (EN + DE) and review reports
@@ -78,10 +85,11 @@ Source: [diagrams/stack-komposition.en.excalidraw](diagrams/stack-komposition.en
 
 | Component | Requirement | Required? |
 |---|---|---|
-| Python | **≥ 3.11** (standard library suffices for search) | yes |
+| Python | **≥ 3.11** (standard library suffices for search + `.md`/`.txt`/OOXML/ODF/CSV/TSV/RTF) | yes |
 | SQLite with FTS5 | included in Python ≥ 3.11 | yes |
+| `pypdf` (`pip install pypdf`, pinned in `requirements-optional.txt`) | only for `.pdf` text extraction (pure Python, BSD license) | optional |
 | Ollama + `maternion/ling-3.0-tiny:8b` | only for the knowledge graph | optional |
-| Graphify package (`pip install graphifyy==0.4.16 networkx==3.6.1`) | only for the knowledge graph | optional |
+| Graphify package (`python3 -m pip install -r requirements-optional.txt`, pinned: `graphifyy==0.4.16`, `networkx==3.6.1`) | only for the knowledge graph | optional |
 | `embeddinggemma:latest` (Ollama) + `numpy` | only for optional embeddings | optional |
 
 No Docker, no vector-store service, no cloud. The search index is a single SQLite file inside the target folder (`.wikitila/index.db`).

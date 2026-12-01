@@ -4,21 +4,27 @@
 Nur Standardbibliothek (numpy nur, wenn das optionale Embedding an ist).
 Eine SQLite-Datei: FTS5 (BM25), Link-Graph, Entitäten aus Graphify, optionale Vektoren.
 
-  wikitila.py build   [--root DIR]           Index aufbauen oder aktualisieren (inkrementell)
+  wikitila.py build   [--root DIR] [--json]  Index aufbauen oder aktualisieren (inkrementell)
   wikitila.py search  "Frage" [-k 5] [--json]
   wikitila.py coverage "Frage" [--json]      Coverage-Note (Antwortabdeckung, ohne Ranking)
   wikitila.py eval    golden.jsonl [--variants]   Messung gegen ein Golden Set
   wikitila.py lint    [datei | --all] [--json]   Schreibseite prüfen (Frontmatter-Konvention)
   wikitila.py embed                          optional: Vektoren mit einem Ollama-Modell
-  wikitila.py status | manifest | check       Indexzustand, Source-Manifest, Index-/Quellstand-Abgleich
+  wikitila.py status | manifest [--json] | check  Indexzustand, Source-Manifest, Index-/Quellstand-Abgleich
+                                                (--json: auf stdout nur das JSON-Objekt, Warnungen auf stderr;
+                                                check endet bei Drift mit Exit 1)
+  wikitila.py init    [--root DIR] [--json]  Ziel-Ordner einrichten (idempotent): Config, Register, Index
+  wikitila.py doctor  [--deep] [--fix] [--lint] [--json]  Gesundheitsprüfung (Exit 1 bei Befund)
 
 Konfiguration: <root>/wikitila.toml (siehe config.example.toml).
 """
 from __future__ import annotations
 
-import argparse, contextlib, fnmatch, hashlib, json, math, os, re, sys, time, urllib.error, urllib.request
+import argparse, contextlib, fnmatch, hashlib, io, json, math, os, re, sys, time, urllib.error, urllib.request
 from collections import defaultdict
 from pathlib import Path
+
+import wikitila_extract as EX
 
 try:
     import sqlite3
@@ -31,10 +37,10 @@ except ModuleNotFoundError:  # Python < 3.11
     tomllib = None
 
 __version__ = "0.4.1"
-MAX_FILE_BYTES = 600_000   # Dateien darüber werden übersprungen (Bytes, in build/check/manifest gleich)
+MAX_FILE_BYTES = 600_000   # Vorgabe für Textdateien (Bytes); Binärcontainer über [corpus] max_binary_bytes
 # Indexformat (ADR-006): erhöhen, sobald sich ändert, was build aus einer unveränderten Datei
-# erzeugt (Parsing, Chunking, Felder). Ein abweichender Wert erzwingt beim nächsten build einen Vollneubau.
-INDEX_FORMAT = "3"
+# erzeugt (Parsing, Chunking, Felder, Hash). Ein abweichender Wert erzwingt beim nächsten build einen Vollneubau.
+INDEX_FORMAT = "4"
 FM_RE = re.compile(r"---[ \t]*\n(?:(.*?)\n)??---[ \t]*(?:\n|\Z)", re.S)   # Frontmatter-Block (auch leer, auch am Dateiende)
 FM_KEY_RE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_\-]*):\s*(.*)$")
 
@@ -44,10 +50,18 @@ class WikitilaError(Exception):
 
 
 DEFAULTS = {
-    "corpus": {"include_ext": [".md", ".txt"], "ignore_file": ".graphifyignore", "extra_ignore": [".wikitila/", "graphify-out/"]},
+    "corpus": {"include_ext": [".md", ".txt", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".csv", ".tsv", ".rtf", ".pdf"],
+               "ignore_file": ".graphifyignore", "extra_ignore": [".wikitila/", "graphify-out/", "~$*"],
+               "include_hidden": [],   # versteckte Einträge sind standardmäßig aus (ADR-011)
+               "max_file_bytes": MAX_FILE_BYTES, "max_binary_bytes": 26_214_400, "max_extracted_chars": 600_000},
     "index": {"db": ".wikitila/index.db", "max_chunk_chars": 450, "min_chunk_chars": 40},
     "rank": {"filename_boost": 0.004, "graph_weight": 0.05, "graph_top": 3, "rrf_k": 60, "stem_prefix": True,
-             "superseded_factor": 0.8, "chunks_per_file": 1},
+             "superseded_factor": 0.8, "chunks_per_file": 1,
+             # Antwort-Tor-Regel (ADR-008), Opt-in: abstain_min_len 0 schaltet sie aus. Sonst: ein im Index
+             # unbekannter Begriff ab dieser Länge plus Term-Abdeckung unter abstain_max_coverage ergibt nicht_belegt.
+             "abstain_min_len": 0, "abstain_max_coverage": 0.5,
+             # Kontext-Erweiterung (AO-2, Opt-in): 0 = aus; N = ±N angrenzende Chunks derselben Datei überlappungsfrei anfügen.
+             "passage_widen": 0},
     "graph": {"use_links": True, "use_graphify": True, "graphify_json": "graphify-out/graph.json",
               "entity_max_docs": 40},
     "embedding": {"enabled": False, "model": "embeddinggemma:latest", "url": "http://localhost:11434"},
@@ -175,6 +189,9 @@ def check_cfg(over: dict, src: Path) -> None:
         raise WikitilaError(f"Konfiguration fehlerhaft: {src}: rank.chunks_per_file muss ≥ 1 sein")
     if over.get("index", {}).get("max_chunk_chars", 1) < 1:
         raise WikitilaError(f"Konfiguration fehlerhaft: {src}: index.max_chunk_chars muss ≥ 1 sein")
+    for k in ("max_file_bytes", "max_binary_bytes", "max_extracted_chars"):
+        if over.get("corpus", {}).get(k, 1) < 1:
+            raise WikitilaError(f"Konfiguration fehlerhaft: {src}: corpus.{k} muss ≥ 1 sein")
 
 
 def load_cfg(root: Path) -> dict:
@@ -246,30 +263,120 @@ def inside_root(root: Path, rel: str) -> bool:
         return False
 
 
-def walk(root: Path, cfg: dict):
-    """Dateien im Scope (include_ext, nicht ignoriert, nicht außerhalb des Ordners verlinkt)."""
+def _on_walk_error(root: Path, unreadable: list | None):
+    """onerror für os.walk (ADR-012): ein nicht lesbarer Ordner wird gemeldet, nicht übersprungen —
+    POSIX-relativ mit trailing `/` (der Root selbst als `./`). Ohne Liste nur weiterlaufen, nie raise."""
+    def err(e: OSError):
+        if unreadable is not None and e.filename:
+            rel = os.path.relpath(e.filename, root).replace(os.sep, "/")
+            unreadable.append("./" if rel == "." else rel + "/")
+    return err
+
+
+def versteckt_ok(name: str, cfg: dict) -> bool:
+    """Versteckte Einträge (Name mit führendem Punkt) sind seit ADR-011 standardmäßig aus dem Scope:
+    Graphify überspringt sie ohnehin, und in `.trash/` liegen gelöschte Notizen, die sonst als `belegt`
+    antworteten. `[corpus] include_hidden` nimmt einzelne Namen zurück; `.git*` bleibt immer draußen."""
+    return not name.startswith(".") or name in cfg["corpus"].get("include_hidden", [])
+
+
+def walk(root: Path, cfg: dict, unreadable: list | None = None):
+    """Dateien im Scope (include_ext groß-/kleinschreibungsunabhängig, nicht ignoriert, nicht versteckt,
+    nicht außerhalb des Ordners verlinkt). unreadable: erhält die Ordner, die os.walk nicht öffnen konnte."""
     pats = load_ignore(root, cfg)
-    exts = tuple(cfg["corpus"]["include_ext"])
-    for r, dirs, files in os.walk(root):
+    exts = tuple(e.lower() for e in cfg["corpus"]["include_ext"])
+    for r, dirs, files in os.walk(root, onerror=_on_walk_error(root, unreadable)):
         rr = os.path.relpath(r, root).replace(os.sep, "/")
         rr = "" if rr == "." else rr
-        dirs[:] = [d for d in dirs if not d.startswith(".git") and d != "node_modules"
+        dirs[:] = [d for d in dirs if not d.startswith(".git") and d != "node_modules" and versteckt_ok(d, cfg)
                    and not ignored((rr + "/" + d).lstrip("/"), pats)]
         for n in files:
             rel = (rr + "/" + n).lstrip("/")
-            if n.endswith(exts) and not ignored(rel, pats) and inside_root(root, rel):
+            if versteckt_ok(n, cfg) and n.lower().endswith(exts) and not ignored(rel, pats) and inside_root(root, rel):
                 yield rel
 
 
-def read_source(root: Path, rel: str) -> str | None:
-    """Liest eine Quelldatei; None bei Lesefehler oder über MAX_FILE_BYTES (vor dem Lesen geprüft)."""
+def _size_limit(rel: str, cfg: dict | None = None) -> int:
+    """Größengrenze für rel: Binärcontainer nutzen max_binary_bytes, Textdateien max_file_bytes (bzw. MAX_FILE_BYTES)."""
+    ext = Path(rel).suffix.lower()
+    corpus = (cfg or {}).get("corpus") or {}
+    if ext in EX.BINARY_EXTS:
+        return int(corpus.get("max_binary_bytes", 26_214_400))
+    cfg_lim = int(corpus.get("max_file_bytes", MAX_FILE_BYTES))
+    return MAX_FILE_BYTES if cfg_lim == DEFAULTS["corpus"]["max_file_bytes"] else cfg_lim
+
+
+def read_source(root: Path, rel: str) -> tuple[str | None, str | None]:
+    """Liest eine Text-Quelldatei: (text, None) oder (None, Grund) mit Grund „zu_gross“ (Scope-Ausschluss,
+    vor dem Lesen geprüft) oder „unlesbar“ (ADR-012: letzter Indexstand bleibt)."""
     p = root / rel
     try:
         if p.stat().st_size > MAX_FILE_BYTES:
-            return None
-        return p.read_text(encoding="utf-8", errors="ignore")
+            return None, "zu_gross"
+        return p.read_text(encoding="utf-8", errors="ignore"), None
     except OSError:
-        return None
+        return None, "unlesbar"
+
+
+_ORIG_READ_SOURCE = read_source
+
+
+def source_fingerprint(root: Path, rel: str, cfg: dict) -> tuple[str | None, str | None]:
+    """Rohbyte-SHA-1 ohne Entpacken (ADR-013): schnell für check und unveränderte Dateien im build.
+    Wenn Tests `read_source` patchen, wird der Patch respektiert."""
+    if read_source is not _ORIG_READ_SOURCE:
+        raw, why = read_source(root, rel)
+        if raw is None:
+            return None, why
+        return hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest(), None
+    return EX.hash_file(root / rel, _size_limit(rel, cfg))
+
+
+def extract_source(root: Path, rel: str, cfg: dict) -> tuple[dict | None, str | None]:
+    """Liest und normalisiert eine Datei für build: liefert ({title, description, status, superseded_by, body, raw_text}, None)
+    oder (None, grund). Markdown/Text über parse_doc, Office/PDF über wikitila_extract."""
+    ext = Path(rel).suffix.lower()
+    if ext not in EX._EXTRACTORS:
+        if read_source is not _ORIG_READ_SOURCE:
+            raw, why = read_source(root, rel)
+        else:
+            p = root / rel
+            try:
+                if p.stat().st_size > _size_limit(rel, cfg):
+                    raw, why = None, "zu_gross"
+                else:
+                    raw, why = p.read_text(encoding="utf-8", errors="ignore"), None
+            except OSError:
+                raw, why = None, "unlesbar"
+        if raw is None:
+            return None, why
+        fm, body = parse_doc(raw)
+        mt = re.search(r"^#\s+(.+)$", body, re.M)
+        base = fm.get("title") or (mt.group(1).strip() if mt else Path(rel).stem)
+        return {"title": base, "description": fm.get("description", ""), "status": fm.get("status", ""),
+                "superseded_by": fm.get("superseded_by", ""), "body": body, "raw_text": raw}, None
+    doc, why = EX.extract_file(
+        root / rel,
+        max_file_bytes=_size_limit("a.txt", cfg),
+        max_binary_bytes=int(cfg["corpus"]["max_binary_bytes"]),
+        max_extracted_chars=int(cfg["corpus"]["max_extracted_chars"]),
+    )
+    if doc is None:
+        return None, why
+    mt = re.search(r"^#\s+(.+)$", doc.body, re.M)
+    base = doc.title or (mt.group(1).strip() if mt else Path(rel).stem)
+    return {"title": base, "description": doc.description, "status": "", "superseded_by": "",
+            "body": doc.body, "raw_text": doc.body}, None
+
+
+def retained(known: dict, seen: set, unreadable: list[str]) -> set:
+    """Dateien, die nach dem Build im Index sind: gelesene plus behaltene (ADR-012). Eine unlesbare
+    Datei und alles unter einem unlesbaren Ordner (Eintrag mit trailing `/`) behält den letzten
+    Indexstand; nur sicher fehlende Dateien fehlen."""
+    if "./" in unreadable:   # der Root selbst ist nicht lesbar: dann liegt alles Bekannte darunter
+        return seen | set(known)
+    files, dirs = set(unreadable), tuple(u for u in unreadable if u.endswith("/"))
+    return seen | {p for p in known if p in files or p.startswith(dirs)}
 
 
 # ---------- Dokumente ----------
@@ -339,6 +446,9 @@ def _schema(c) -> None:
     create virtual table if not exists t using fts5(title, head, body, path unindexed, tokenize='unicode61 remove_diacritics 2');
     create table if not exists links(a text, b text);
     create index if not exists links_a on links(a);
+    create table if not exists link_refs(src text, dst text);
+    create index if not exists link_refs_src on link_refs(src);
+    create index if not exists link_refs_dst on link_refs(dst);
     create table if not exists ent(doc text, entity text, label text, n integer);
     create index if not exists ent_doc on ent(doc); create index if not exists ent_e on ent(entity);
     create table if not exists emb(cid integer primary key, h text, vec blob);
@@ -357,6 +467,27 @@ def _schema(c) -> None:
 def index_format(c) -> str | None:
     row = c.execute("select v from meta where k='format'").fetchone()
     return row[0] if row else None
+
+
+def unreadable_entries(c) -> list[str]:
+    """meta.unreadable: die beim letzten Build nicht lesbaren Einträge (ADR-012); leer, wenn nichts gesetzt ist."""
+    row = c.execute("select v from meta where k='unreadable'").fetchone()
+    try:
+        v = json.loads(row[0]) if row else []
+    except ValueError:
+        v = []
+    return v if isinstance(v, list) else []
+
+
+def unextractable_entries(c) -> dict[str, dict]:
+    """meta.unextractable (ADR-013): {pfad: {"sha": ..., "reason": ...}} für deterministisch nicht
+    extrahierbare Dateien (fehlendes_paket, verschluesselt, beschaedigt, leer_extrahierbar)."""
+    row = c.execute("select v from meta where k='unextractable'").fetchone()
+    try:
+        v = json.loads(row[0]) if row else {}
+    except ValueError:
+        v = {}
+    return v if isinstance(v, dict) else {}
 
 
 def chunk_ids(c, path: str) -> list[int]:
@@ -380,42 +511,208 @@ def in_rows(c, sql: str, ids: list, extra: tuple = ()):
         yield from c.execute(sql.format(q=",".join("?" * len(part))), (*part, *extra))
 
 
+# ---------- Graph (graphify-out/graph.json): die Leseseite von build und status ----------
+def src_norm(s) -> str:
+    """Pfad aus dem Graph in Vergleichsform: Backslash → `/` (wie wikitila_graph.src_norm). Alte Caches und
+    Windows schreiben `ordner\\a.md`, der Index führt `ordner/a.md` — ohne Normalisierung kam nichts zusammen."""
+    return str(s or "").replace("\\", "/")
+
+
+def _is_entity(n: dict) -> bool:
+    """Entitäts-Knoten im Graph: neu `file_type: rationale` mit `entity_type`, alt `file_type: concept` (ADR-010).
+    Graphifys eigene rationale-Knoten aus dem AST tragen kein entity_type und zählen nicht."""
+    return n.get("file_type") == "concept" or bool(n.get("entity_type"))
+
+
+def _read_graph(root: Path, cfg: dict) -> tuple[dict | None, str | None]:
+    """Liest graph.json für build und status: (Graph, None); (None, None) ohne Datei oder bei use_graphify=false;
+    (None, Meldung) wenn unlesbar — an beiden Stellen derselbe Text, damit status sagt, was build gemeint hat."""
+    gfile = root / cfg["graph"]["graphify_json"]
+    if not cfg["graph"]["use_graphify"] or not gfile.exists():
+        return None, None
+    try:
+        g = json.loads(gfile.read_text(encoding="utf-8"))
+        if not isinstance(g, dict) or not isinstance(g.get("nodes"), list) \
+                or not isinstance(g.get("links", g.get("edges", [])), list):
+            raise ValueError("kein Graph: erwartet ein Objekt mit Listen nodes und links/edges")
+    except (OSError, ValueError) as e:   # UnicodeDecodeError ist eine ValueError
+        return None, f"{gfile} unlesbar ({str(e)[:80]}) — Index ohne Entitäten gebaut"
+    return g, None
+
+
+def _graph_parts(g: dict) -> tuple[dict, list]:
+    """Knoten nach `id` und die Kanten (graphify schreibt `links`, der Extraktions-Cache `edges`). Knoten brauchen
+    eine hashbare ID, Kanten zwei skalare Enden (Text oder Zahl): eine kaputte Datei darf keinen Traceback geben."""
+    skalar = lambda x: isinstance(x, (str, int, float))
+    edges = g.get("links", g.get("edges", []))
+    return ({n["id"]: n for n in g["nodes"] if isinstance(n, dict) and skalar(n.get("id"))},
+            [e for e in edges if isinstance(e, dict) and skalar(e.get("source")) and skalar(e.get("target"))])
+
+
+def _doc_entity(na: dict | None, nb: dict | None) -> tuple[dict, dict] | None:
+    """Enden einer Kante als (Dokument, Entität), sonst None. Graphify speichert ungerichtet, die Richtung kann
+    vertauscht sein; ohne Dokument (zwei Entitäten) gibt es keine Zuordnung."""
+    if not na or not nb or na is nb:
+        return None
+    if na.get("file_type") != "document" and nb.get("file_type") == "document":
+        na, nb = nb, na
+    return (na, nb) if na.get("file_type") == "document" and _is_entity(nb) else None
+
+
+# ---------- Link-Graph (inkrementell, B-011 / AO-6) ----------
+_REF_EXT_RE = re.compile(r"[\w\-]+\.(?:md|txt|docx|xlsx|pptx|odt|ods|odp|csv|tsv|rtf|pdf)\b", re.I)
+_MD_LINK_RE = re.compile(r"\]\(([^)#\s]+\.(?:md|txt|docx|xlsx|pptx|odt|ods|odp|csv|tsv|rtf|pdf))", re.I)
+
+
+def _link_maps(paths: set[str]) -> tuple[dict[str, list[str]], dict[int, str]]:
+    """Basename-Karte (case-insensitive) und ADR-Nummer→Pfad-Karte für den Link-Graph."""
+    base: dict[str, list[str]] = defaultdict(list)
+    adr: dict[int, str] = {}
+    for p in sorted(paths):
+        bn = os.path.basename(p)
+        base[bn.lower()].append(p)
+        m = re.search(r"ADR-0?(\d+)", bn)
+        if m and "/ADR/" in p:
+            adr[int(m.group(1))] = p
+    return base, adr
+
+
+def _extract_link_targets(path: str, text: str, base: dict[str, list[str]], adr: dict[int, str]) -> set[str]:
+    """Deterministische Link-Ziele einer Datei: Wikilinks, Markdown-Links, Dateinamen (inkl. Office), ADR-Nummern."""
+    norm = EX.normalize_text(text)
+    refs = set()
+    for m in re.finditer(r"\[\[([^\]|#]+)", norm):
+        x = os.path.basename(m.group(1).strip())
+        refs.add((x if "." in x else x + ".md").lower())
+    for m in _MD_LINK_RE.finditer(norm):
+        refs.add(os.path.basename(m.group(1)).lower())
+    for m in _REF_EXT_RE.finditer(norm):
+        refs.add(m.group(0).lower())
+    tg = set()
+    for r in refs:
+        cand = base.get(r, [])
+        if 0 < len(cand) <= 2:
+            tg.update(cand)
+    for m in re.finditer(r"ADR-0?(\d+)", norm):
+        if int(m.group(1)) in adr:
+            tg.add(adr[int(m.group(1))])
+    tg.discard(path)
+    return tg
+
+
+def _doc_text_from_db(c, path: str) -> str:
+    """Liest den indexierten Text einer unveränderten Datei aus SQLite (spart erneutes Entpacken von Office/PDF)."""
+    rows = c.execute("select t.body from chunks ch join t on t.rowid=ch.cid where ch.path=? order by ch.cid", (path,))
+    return "\n".join(r[0] for r in rows)
+
+
+def _update_links(c, cfg: dict, known_paths: set[str], present: set[str],
+                  changed_texts: dict[str, str], gone: list[str], full_rebuild: bool) -> None:
+    """Aktualisiert den Link-Graph inkrementell (B-011 / AO-6):
+    - Keine Datei geändert/entfernt und Link-Graph bereits aktuell → 0 Arbeit.
+    - Nur Inhalte bestehender Dateien geändert (Dateibestand unverändert) → nur link_refs der
+      geänderten Dateien neu berechnen und symmetrische Kanten in SQL ableiten.
+    - Neuer oder entfernter Dateipfad (Basename- oder ADR-Karte geändert) oder Vollneubau →
+      Vollaufbau über changed_texts + SQLite-Chunks (ohne erneutes Entpacken unveränderter Binärdateien)."""
+    if not cfg["graph"]["use_links"]:
+        c.execute("delete from link_refs")
+        c.execute("delete from links")
+        return
+    links_synced = c.execute("select v from meta where k='links_ready'").fetchone() is not None
+    if not full_rebuild and links_synced and not changed_texts and not gone:
+        return
+    base, adr = _link_maps(present)
+    same_set = (not full_rebuild) and links_synced and (present == known_paths) and not gone
+    if same_set:
+        for p in changed_texts:
+            c.execute("delete from link_refs where src=?", (p,))
+        new_refs = [(p, dst) for p, txt in changed_texts.items()
+                    for dst in _extract_link_targets(p, txt, base, adr)]
+        if new_refs:
+            c.executemany("insert into link_refs values (?,?)", new_refs)
+    else:
+        c.execute("delete from link_refs")
+        all_refs = []
+        for p in present:
+            txt = changed_texts.get(p)
+            if txt is None:
+                txt = _doc_text_from_db(c, p)
+            for dst in _extract_link_targets(p, txt, base, adr):
+                all_refs.append((p, dst))
+        if all_refs:
+            c.executemany("insert into link_refs values (?,?)", all_refs)
+    c.execute("delete from links")
+    c.execute("""
+        insert into links(a, b)
+        select distinct a, b from (
+            select src as a, dst as b from link_refs
+            union
+            select dst as a, src as b from link_refs
+        )
+    """)
+    c.execute("insert or replace into meta values ('links_ready', '1')")
+
+
 # ---------- build ----------
-def cmd_build(root: Path, cfg: dict):
+def cmd_build(root: Path, cfg: dict, a=None):
     t0 = time.time()
+    db = root / cfg["index"]["db"]
+    neu = not db.exists()
     c = connect(root, cfg)
+    c.execute("pragma temp_store = memory")
+    hinweis_rechte = sichere_indexdatei(db, neu)
+    if hinweis_rechte:
+        print(f"Hinweis: {hinweis_rechte}", file=sys.stderr)
     known = {p: s for p, s in c.execute("select path, sha from files")}
+    known_unex = unextractable_entries(c)
     fmt = index_format(c)
+    full_rebuild = bool(known or known_unex) and fmt != INDEX_FORMAT   # ein erster Build verwirft nichts und ist keiner
     if fmt != INDEX_FORMAT:
         # ADR-006: Hash-Vergleich allein erkennt keine geänderte Verarbeitung — alles neu aufbauen.
-        if known:
+        if full_rebuild:
             had_emb = c.execute("select count(*) from emb").fetchone()[0] > 0
             print(f"Indexformat {fmt or 'alt'} → {INDEX_FORMAT}: Vollneubau"
                   + (" (Vektoren danach mit `embed` neu erzeugen)" if had_emb else ""), file=sys.stderr)
-        for tbl in ("t", "chunks", "files", "emb", "links", "ent"):
+        for tbl in ("t", "chunks", "files", "emb", "links", "link_refs", "ent"):
             c.execute(f"delete from {tbl}")
+        c.execute("delete from meta where k in ('unextractable', 'links_ready')")
         known = {}
+        known_unex = {}
     cap, mn = cfg["index"]["max_chunk_chars"], cfg["index"]["min_chunk_chars"]
-    seen, changed, texts = set(), 0, {}
-    for rel in walk(root, cfg):
-        raw = read_source(root, rel)
-        if raw is None:
+    seen, changed, changed_texts = set(), 0, {}
+    unreadable = []   # Ordner (von walk) und Dateien, die nicht gelesen werden konnten (ADR-012)
+    unextractable: dict[str, dict] = {}   # deterministische Extraktionsgründe (ADR-013)
+    for rel in walk(root, cfg, unreadable):
+        sha, why = source_fingerprint(root, rel, cfg)
+        if sha is None:
+            if why == "unlesbar":
+                unreadable.append(rel)
+            continue   # zu groß: Scope-Ausschluss wie bisher
+        if known.get(rel) == sha:
+            seen.add(rel)
+            continue
+        prev_u = known_unex.get(rel)
+        if prev_u and prev_u.get("sha") == sha:
+            reason = prev_u.get("reason", "")
+            if not (reason == "fehlendes_paket" and EX.extractor_verfuegbar(Path(rel).suffix)):
+                unextractable[rel] = {"sha": sha, "reason": reason}
+                continue
+        doc, why = extract_source(root, rel, cfg)
+        if doc is None:
+            if why == "unlesbar":
+                unreadable.append(rel)
+            elif why in EX.UNEXTRACTABLE_REASONS:
+                unextractable[rel] = {"sha": sha, "reason": why}
             continue
         seen.add(rel)
-        texts[rel] = raw
-        sha = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()
-        if known.get(rel) == sha:
-            continue
         changed += 1
-        fm, body = parse_doc(raw)
-        mt = re.search(r"^#\s+(.+)$", body, re.M)
-        base = fm.get("title") or (mt.group(1).strip() if mt else Path(rel).stem)
+        changed_texts[rel] = doc["raw_text"]
+        base, desc, body = doc["title"], doc["description"], doc["body"]
         search_title = base + " " + Path(rel).stem   # Dateinamen-Stamm durchsuchbar (ADR-Nummern, Identifier)
         delete_doc(c, rel)
-        desc = fm.get("description", "")
         # Frontmatter-Metadaten durchsuchbar machen: status (proposed/accepted/…) und
         # superseded_by tragen Antworten, die sonst nicht auffindbar wären („verbindlich beschlossen?“ -> „proposed“).
-        fm_extra = " ".join(x for x in (fm.get("status", ""), fm.get("superseded_by", "")) if x)
+        fm_extra = " ".join(x for x in (doc["status"], doc["superseded_by"]) if x)
         title_field = " ".join(x for x in (search_title, desc, fm_extra) if x)
         chs = chunk_text(body, cap, mn) or [(base, base + (" " + body.strip() if body.strip() else ""))]  # Kurzdatei bleibt über den Titel auffindbar
         for head, ch in chs:
@@ -423,88 +720,85 @@ def cmd_build(root: Path, cfg: dict):
                             (title_field, head, ch, rel))
             c.execute("insert into chunks(cid, path) values (?,?)", (cur.lastrowid, rel))
         c.execute("insert or replace into files values (?,?,?,?,?,?)",
-                  (rel, sha, base, fm.get("status", ""), fm.get("superseded_by", ""), desc))
-    gone = [p for p in known if p not in seen]
+                  (rel, sha, base, doc["status"], doc["superseded_by"], desc))
+    unreadable = sorted(set(unreadable))
+    present = retained(known, seen, unreadable)   # Dateien im Index nach dem Build, auch die behaltenen
+    gone = sorted(p for p in known if p not in present)
     for p in gone:
         delete_doc(c, p); c.execute("delete from files where path=?", (p,))
-    # Link-Graph: deterministisch aus Dateinamen, Wikilinks, Markdown-Links und ADR-Nummern
-    c.execute("delete from links")
-    if cfg["graph"]["use_links"]:
-        base = defaultdict(list)
-        for p in seen:
-            base[os.path.basename(p)].append(p)
-        adr = {}
-        for p in seen:
-            m = re.search(r"ADR-0?(\d+)", os.path.basename(p))
-            if m and "/ADR/" in p:
-                adr[int(m.group(1))] = p
-        edges = set()
-        for p, t in texts.items():
-            refs = set()
-            for m in re.finditer(r"\[\[([^\]|#]+)", t):
-                x = os.path.basename(m.group(1).strip()); refs.add(x if x.endswith(".md") else x + ".md")
-            for m in re.finditer(r"\]\(([^)#\s]+\.md)", t):
-                refs.add(os.path.basename(m.group(1)))
-            for m in re.finditer(r"[\w\-]+\.md\b", t):
-                refs.add(m.group(0))
-            tg = set()
-            for r in refs:
-                cand = base.get(r, [])
-                if 0 < len(cand) <= 2:
-                    tg.update(cand)
-            for m in re.finditer(r"ADR-0?(\d+)", t):
-                if int(m.group(1)) in adr:
-                    tg.add(adr[int(m.group(1))])
-            tg.discard(p)
-            for x in tg:
-                edges.add((p, x)); edges.add((x, p))
-        c.executemany("insert into links values (?,?)", list(edges))
-    # Entitäten aus Graphify (doc -> concept)
+    # Link-Graph: deterministisch und inkrementell (B-011 / AO-6)
+    _update_links(c, cfg, set(known), present, changed_texts, gone, full_rebuild)
+    # Entitäten aus Graphify (Dokument → Entität), gelesen wie in status: alt (Backslash, concept) und neu
     c.execute("delete from ent")
-    gfile = root / cfg["graph"]["graphify_json"]
     nent = 0
-    g = None
-    if cfg["graph"]["use_graphify"] and gfile.exists():
-        try:
-            g = json.loads(gfile.read_text(encoding="utf-8"))
-            if not isinstance(g, dict):
-                raise ValueError("kein JSON-Objekt")
-        except (OSError, ValueError) as e:
-            print(f"Warnung: {gfile} unlesbar ({str(e)[:80]}) — Index ohne Entitäten gebaut", file=sys.stderr)
-            g = None
+    g, gerr = _read_graph(root, cfg)
+    if gerr:
+        print(f"Warnung: {gerr}", file=sys.stderr)
     if g is not None:
-        nodes = {n["id"]: n for n in g.get("nodes", []) if isinstance(n, dict) and "id" in n}
+        nodes, edges = _graph_parts(g)
         pairs = defaultdict(set)
-        for e in g.get("links", g.get("edges", [])):
-            if not isinstance(e, dict):
+        for e in edges:
+            pair = _doc_entity(nodes.get(e.get("source")), nodes.get(e.get("target")))
+            if not pair:
                 continue
-            a, b = nodes.get(e.get("source")), nodes.get(e.get("target"))
-            if not a or not b:
-                continue
-            if a.get("file_type") == "concept" and b.get("file_type") == "document":
-                a, b = b, a  # Graphify speichert ungerichtet, die Richtung kann vertauscht sein
-            if a.get("file_type") == "document" and b.get("file_type") == "concept" and a.get("source_file") in seen:
-                pairs[b["id"]].add((a["source_file"], b.get("label", "")))
+            doc, ent = pair
+            src = src_norm(doc.get("source_file"))   # Backslash-Pfad aus altem Cache oder Windows: dasselbe Dokument
+            if src in present:
+                pairs[ent["id"]].add((src, ent.get("label", "")))
         mx = cfg["graph"]["entity_max_docs"]
-        for eid, ds in pairs.items():
-            if 2 <= len(ds) <= mx:
-                for d, lab in ds:
-                    c.execute("insert into ent values (?,?,?,?)", (d, eid, lab, len(ds))); nent += 1
+        ent_rows = [(d, eid, lab, len(ds)) for eid, ds in pairs.items() if 2 <= len(ds) <= mx for d, lab in ds]
+        if ent_rows:
+            c.executemany("insert into ent values (?,?,?,?)", ent_rows)
+            nent = len(ent_rows)
     c.execute("insert or replace into meta values ('built', ?)", (time.strftime("%Y-%m-%dT%H:%M:%S"),))
     c.execute("insert or replace into meta values ('format', ?)", (INDEX_FORMAT,))
     c.execute("insert or replace into meta values ('version', ?)", (__version__,))
+    # ADR-012: die nicht lesbaren Einträge überleben den Build, search/status melden sie, bis ein Build sie lesen kann.
+    # Nach einem formatbedingten Vollneubau gibt es keinen letzten Stand: sie fehlen dann im Index.
+    c.execute("delete from meta where k='unreadable'")
+    if unreadable and not full_rebuild:
+        c.execute("insert into meta values ('unreadable', ?)", (json.dumps(unreadable),))
+    # ADR-013: deterministisch nicht extrahierbare Dateien (fehlendes_paket, verschluesselt, beschaedigt, leer_extrahierbar)
+    c.execute("delete from meta where k='unextractable'")
+    if unextractable:
+        c.execute("insert into meta values ('unextractable', ?)", (json.dumps(unextractable, ensure_ascii=False),))
     c.commit()
+    n_files = c.execute("select count(*) from files").fetchone()[0]
     n_chunks = c.execute("select count(*) from t").fetchone()[0]
     n_links = c.execute("select count(*) from links").fetchone()[0] // 2
-    print(f"Index: {len(seen)} Dateien ({changed} neu/geändert, {len(gone)} entfernt), {n_chunks} Abschnitte, "
-          f"{n_links} Link-Kanten, {nent} Entitäts-Zuordnungen, {time.time()-t0:.1f}s")
     c.close()
+    if unreadable:
+        folge = "fehlen nach dem Vollneubau im Index" if full_rebuild else "letzter Indexstand bleibt im Index"
+        print(f"Warnung: {len(unreadable)} Einträge nicht lesbar (gesperrt, Cloud-Platzhalter, fehlende Rechte?) — "
+              f"{folge}: {', '.join(unreadable[:5])}" + (", …" if len(unreadable) > 5 else ""), file=sys.stderr)
+    unex_list = [{"path": p, "reason": v["reason"]} for p, v in sorted(unextractable.items())]
+    if unex_list:
+        pdf_miss = [x["path"] for x in unex_list if x["reason"] == "fehlendes_paket"]
+        sonst = [x for x in unex_list if x["reason"] != "fehlendes_paket"]
+        if pdf_miss:
+            print(f"Warnung: {len(pdf_miss)} PDF-Datei(en) übersprungen — optionales Paket pypdf nicht installiert "
+                  f"(`pip install pypdf`): {', '.join(pdf_miss[:5])}" + (", …" if len(pdf_miss) > 5 else ""),
+                  file=sys.stderr)
+        if sonst:
+            bsp = [f"{x['path']} ({x['reason']})" for x in sonst[:5]]
+            print(f"Warnung: {len(sonst)} Datei(en) nicht extrahierbar (verschlüsselt, beschädigt oder ohne Text): "
+                  f"{', '.join(bsp)}" + (", …" if len(sonst) > 5 else ""), file=sys.stderr)
+    if getattr(a, "json", False):
+        print(json.dumps({"format": INDEX_FORMAT, "version": __version__, "full_rebuild": full_rebuild,
+                          "files": n_files, "changed": changed, "removed": gone, "unreadable": unreadable,
+                          "unextractable": unex_list,
+                          "chunks": n_chunks, "link_edges": n_links, "entity_assignments": nent,
+                          "seconds": round(time.time() - t0, 1)}, ensure_ascii=False, indent=1))
+        return
+    print(f"Index: {n_files} Dateien ({changed} neu/geändert, {len(gone)} entfernt), {n_chunks} Abschnitte, "
+          f"{n_links} Link-Kanten, {nent} Entitäts-Zuordnungen, {time.time()-t0:.1f}s")
 
 
 # ---------- Suche ----------
 def tokens(q: str) -> list[str]:
-    # Zahlen bleiben erhalten (Preise, Kennzahlen); einzelne Ziffern entfallen (Rauschen).
-    return [t for t in re.findall(r"\w+", q.lower()) if t not in STOP and (len(t) > 2 or (len(t) == 2 and t.isdigit()))]
+    # AO-1: NFC + Unicode-Bindestriche normalisieren; Zahlen bleiben erhalten, einzelne Ziffern entfallen.
+    q = EX.normalize_text(q).lower()
+    return [t for t in re.findall(r"\w+", q) if t not in STOP and (len(t) > 2 or (len(t) == 2 and t.isdigit()))]
 
 
 def fts_query(q: str, stem: bool) -> str | None:
@@ -512,6 +806,16 @@ def fts_query(q: str, stem: bool) -> str | None:
     for t in tokens(q):
         parts.append(f'"{t[:-2]}"*' if stem and len(t) >= 7 else f'"{t}"')
     return " OR ".join(parts) or None
+
+
+def bm25_fenster(c, q: str, stem: bool, n: int = 60) -> list[tuple[int, float]]:
+    """Die n besten Abschnitte nach BM25 (Titel 6, Überschrift 3, Text 1): dasselbe Fenster, aus dem die
+    Suche ihre Kandidaten nimmt. Messwerkzeuge nutzen es, um einen verfehlten Fall einzuordnen."""
+    fq = fts_query(q, stem)
+    if not fq:
+        return []
+    return c.execute("select rowid, bm25(t, 6.0, 3.0, 1.0) from t where t match ? "
+                     "order by bm25(t, 6.0, 3.0, 1.0) limit ?", (fq, n)).fetchall()
 
 
 def file_scores(lists: list[list[int]], cpath: dict, k: int, per_file: int = 1) -> dict:
@@ -661,20 +965,31 @@ def coverage_grade(c, cfg, q: str) -> dict:
             "uncovered_hint": {t: hint.get(t, "") for t in uncovered}}
 
 
+def _successor_in(s: str, paths: list[str]) -> bool:
+    """Steht die Nachfolgerin (Wert von superseded_by) unter den Treffern (F14)? Das Register nennt den Pfad,
+    Frontmatter meist nur den Dateinamen (Demo-Korpus: `superseded_by: preise_aktuell.md` bei
+    `doku/preise_aktuell.md`): Ein nackter Name passt auf den Dateinamen, ein Pfad auf den Pfad."""
+    s = src_norm(s)
+    return s in paths if "/" in s else any(os.path.basename(p) == s for p in paths)
+
+
 def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decision=None) -> dict:
     r = cfg["rank"]
     dense = cfg["embedding"]["enabled"] if dense is None else dense
     decision = cfg["decision"]["enabled"] if decision is None else decision
     lists, why = [], defaultdict(list)
     reg = cfg.get("_authority") or {}
+    unr = unreadable_entries(c)
+    if unr:   # ein Teil des Index ist von unbekannter Frische — vor den Register-Hinweisen, weil es jede Antwort betrifft
+        why["_warn"].append(f"{len(unr)} Datei(en)/Ordner beim letzten Build nicht lesbar — letzter Indexstand "
+                            "(wikitila.py status für Details)")
     why["_warn"].extend(reg.get("warnings", []))
     auth_events: list[str] = []   # für den Trace: welche Register-Regeln gezogen haben
     fq = fts_query(q, r["stem_prefix"])
     bm = []
     bm25_top = None
     if fq:
-        bm_rows = c.execute("select rowid, bm25(t, 6.0, 3.0, 1.0) from t where t match ? "
-                            "order by bm25(t, 6.0, 3.0, 1.0) limit 60", (fq,)).fetchall()
+        bm_rows = bm25_fenster(c, q, r["stem_prefix"])
         bm = [x[0] for x in bm_rows]
         bm25_top = bm_rows[0][1] if bm_rows else None
     lists.append(bm)
@@ -790,33 +1105,63 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
             note = "Decision-Modell angewendet"
         except Exception as e:
             note = f"Decision-Modell Rückfall: {str(e)[:60]}"
+    widen = int(r.get("passage_widen", 0) or 0)
     out = []
     for p, s in ranked[:k]:
         rm = reg.get("meta", {}).get(p, {}) if reg else {}
         vals = rm.get("value") or []
-        rows = []
         cids = _chunks_with_values(c, p, vals) if vals else []   # Wert-Chunks zuerst (Passagen-Präsenz)
         if not cids:
             cids = best_chunks.get(p, [])
-        for cid in cids:
+        if not cids:
+            cids = chunk_ids(c, p)[:1]
+        primary_cid = cids[0] if cids else None
+        matched_set = set(cids)
+        if widen > 0 and cids:
+            # AO-2 (auto-ontology _windows): ±widen Nachbar-Chunks derselben Datei überlappungsfrei verschmelzen
+            # und in Dokumentreihenfolge (cid aufsteigend) liefern; Nachbarn tragen context=True.
+            all_ids = chunk_ids(c, p)
+            pos = {cid: idx for idx, cid in enumerate(all_ids)}
+            spans = []
+            for cid in sorted(matched_set, key=lambda x: pos.get(x, 0)):
+                if cid not in pos:
+                    continue
+                lo, hi = max(0, pos[cid] - widen), min(len(all_ids) - 1, pos[cid] + widen)
+                if spans and lo <= spans[-1][1] + 1:
+                    spans[-1] = (spans[-1][0], max(spans[-1][1], hi))
+                else:
+                    spans.append((lo, hi))
+            ordered_cids = [all_ids[idx] for lo, hi in spans for idx in range(lo, hi + 1)]
+        else:
+            # Vorgabe (widen=0): bester Treffer bleibt passages[0] (Vertrag mit heading/snippet),
+            # weitere Passagen erscheinen in Dokumentreihenfolge (cid aufsteigend).
+            ordered_cids = ([primary_cid] + sorted(x for x in cids[1:])) if primary_cid is not None else []
+        rows = []
+        for cid in ordered_cids:
             row = c.execute("select head, body from t where rowid=?", (cid,)).fetchone()
             if row:
-                rows.append(row)
+                rows.append((cid, row[0], row[1]))
         if not rows:
-            ids = chunk_ids(c, p)[:1]
-            rows = [(c.execute("select head, body from t where rowid=?", (ids[0],)).fetchone() if ids else None) or ("", "")]
+            rows = [(None, "", "")]
         pr = cfg["privacy"]["mask_secrets"]
         mk = mask if pr else (lambda x: x)   # F2: alle Textfelder der Ausgabe, nicht nur body
         passages = []
-        for head, body in rows:
+        primary_passage = None
+        for cid, head, body in rows:
             body = re.sub(r"\s+", " ", body).strip()
-            passages.append({"heading": mk(head), "body": mk(body)})
-        snippet = passages[0]["body"][:260]
+            entry = {"heading": mk(head), "body": mk(body)}
+            if widen > 0 and cid not in matched_set:
+                entry["context"] = True
+            passages.append(entry)
+            if cid == primary_cid and primary_passage is None:
+                primary_passage = entry
+        lead = primary_passage or passages[0]
+        snippet = EX.cut_at_boundary(lead["body"], 260)[0]
         today = time.strftime("%Y-%m-%d")
         stale = isinstance(rm.get("stale_after"), str) and rm["stale_after"] < today
         unverified = bool(rm) and (not rm.get("confirmed") or rm.get("status") in ("proposed", "draft"))
         sup_by = reg.get("superseded_by", {}).get(p) or meta.get(p, ("", "", ""))[2]
-        out.append({"path": p, "score": round(s, 5), "title": mk(meta.get(p, ("",))[0]), "heading": passages[0]["heading"],
+        out.append({"path": p, "score": round(s, 5), "title": mk(meta.get(p, ("",))[0]), "heading": lead["heading"],
                     "snippet": snippet, "passages": passages,
                     "why": list(dict.fromkeys(why[p]))[:4],   # Labels schon beim Erzeugen maskiert; Dateinamen bleiben lesbar
                     "superseded_by": sup_by or None,
@@ -824,6 +1169,12 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
                     "authority": mk(rm.get("authority")) if rm.get("authority") else None,
                     "verified_at": rm.get("verified_at"),
                     "stale": stale, "unverified": unverified})
+    # Auflösung sichtbar machen (F14): `widersprüchlich` heißt „eine abgelöste Quelle ist im Ergebnis“, nicht
+    # „unerklärter Widerspruch“. Aufgelöst ist sie nur, wenn jede abgelöste Datei ihre Nachfolgerin ebenfalls
+    # unter den Treffern hat — das ist ein Zusatzfeld, die Antwortstatus-Logik bleibt unverändert.
+    sup = [(h["path"], h["superseded_by"]) for h in out if h.get("superseded_by")]
+    hit_paths = [h["path"] for h in out]
+    resolved = bool(sup) and all(_successor_in(s, hit_paths) for _, s in sup)
     # --- Antwort-Tor (modellfrei): vier Antwortstatus + Signale ---
     toks = tokens(q)
     matched = set()
@@ -840,9 +1191,17 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
         t1 = " ".join([out[0]["title"], out[0]["heading"]] +
                       [p["heading"] + " " + p["body"] for p in out[0]["passages"]]).lower()
         top1_missing = [t for t in toks if t in matched and t not in t1]
+    cov = coverage_grade(c, cfg, q)
+    # ADR-008 (Opt-in, abstain_min_len 0 = aus): Ein im Index unbekannter Begriff, lang genug, plus geringe
+    # Term-Abdeckung heißt, die Frage ist nicht beantwortbar. Die OR-Abfrage liefert sonst zu fast jeder
+    # Frage einen Treffer und damit `belegt`. Die Ergebnisse bleiben sichtbar; die Ablösungsprüfung kommt danach.
+    fremd = next((t for t in unmatched if len(t) >= r["abstain_min_len"]), None) if r["abstain_min_len"] else None
     gate_reason = ""
     if not ranked:
         answer_status = "nicht_belegt"; gate_reason = "keine Treffer"
+    elif fremd and cov["term_coverage"] < r["abstain_max_coverage"]:
+        answer_status = "nicht_belegt"
+        gate_reason = f"unbekannter Begriff im Index ({fremd}), Term-Abdeckung {cov['term_coverage']:.2f}"
     elif any(h.get("superseded_by") for h in out):
         answer_status = "widersprüchlich"; gate_reason = "abgelöste Quelle im Ergebnis (Auflösung sichtbar)"
     elif out and out[0].get("unverified"):
@@ -853,7 +1212,6 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
         why["_warn"].append("Begriffe ohne Treffer im Repository: " + ", ".join(unmatched))
     if top1_missing:
         why["_warn"].append("Begriffe nicht im Top-1-Ergebnis: " + ", ".join(top1_missing))
-    cov = coverage_grade(c, cfg, q)
     if cov["uncovered"]:
         why["_warn"].append("Begriffe ohne ko-lokalen Beleg: " + ", ".join(cov["uncovered"]))
     trace = {"query_tokens": toks, "authority": auth_events, "gate": gate_reason}
@@ -861,7 +1219,9 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
             "answer_status": answer_status, "unmatched_terms": unmatched,
             "top1_missing_terms": top1_missing, "term_coverage": cov["term_coverage"],
             "uncovered": cov["uncovered"], "uncovered_hint": cov["uncovered_hint"],
-            "trace": trace, "bm25_top": bm25_top}
+            "trace": trace, "bm25_top": bm25_top,
+            "superseded_in_results": [p for p, _ in sup],   # in Trefferreihenfolge
+            "resolved_by_authority": resolved}
 
 
 def require_index(root, cfg) -> sqlite3.Connection:
@@ -874,8 +1234,15 @@ def require_index(root, cfg) -> sqlite3.Connection:
     return c
 
 
+def require_query(q: str) -> None:
+    """Eine Frage ohne Suchbegriff ist ein Bedienfehler (Exit 2), kein Antwortstatus (ADR-003)."""
+    if not tokens(q):
+        raise WikitilaError("Frage enthält keinen Suchbegriff (leer oder nur Stoppwörter)")
+
+
 def cmd_search(root, cfg, a):
     with contextlib.closing(require_index(root, cfg)) as c:
+        require_query(a.query)
         t0 = time.time()
         res = search(c, cfg, a.query, a.k)
     dt = (time.time() - t0) * 1000
@@ -893,6 +1260,10 @@ def cmd_search(root, cfg, a):
             flags.append("Gültigkeit nicht bestätigt")
         flag = f"  [{' | '.join(flags)}]" if flags else ""
         print(f"{i}. {h['path']}{flag}\n   {h['title']} > {h['heading']}\n   {h['snippet']}\n   ({', '.join(h['why'])})")
+    paths = [h["path"] for h in res["results"]]   # Auflösung je abgelöster Datei (F14), höchstens drei Zeilen
+    for h in [h for h in res["results"] if h.get("superseded_by")][:3]:
+        aufgeloest = "Nachfolgerin im Ergebnis" if _successor_in(h["superseded_by"], paths) else "Nachfolgerin nicht im Ergebnis"
+        print(f"Auflösung: {h['path']} → {h['superseded_by']} ({aufgeloest})")
     for w in res["warnings"] + ([res["note"]] if res["note"] else []):
         print("Hinweis:", w)
     if res.get("uncovered"):
@@ -905,6 +1276,7 @@ def cmd_search(root, cfg, a):
 def cmd_coverage(root, cfg, a):
     """Pre-Flight: wie gut deckt der Index die Frage ab (ohne Ranking). Analog zu `check_answerable`."""
     with contextlib.closing(require_index(root, cfg)) as c:
+        require_query(a.query)
         t0 = time.time()
         cov = coverage_grade(c, cfg, a.query)
     dt = (time.time() - t0) * 1000
@@ -954,8 +1326,9 @@ def _embed(c, cfg, np):
 
 
 # ---------- Messung ----------
-def load_jsonl(path: str, required: dict) -> list[dict]:
-    """Liest ein Golden Set/einen Katalog (JSON Lines). required: {schlüssel: typ}. Fehler mit Zeilennummer."""
+def jsonl_cases(path: str, required: dict) -> list[tuple[int, dict]]:
+    """Liest ein Golden Set/einen Katalog (JSON Lines) als (Zeilennummer, Fall). required: {schlüssel: typ}.
+    Fehler mit Zeilennummer; leerer Inhalt und `//`-Kommentare übersprungen."""
     p = Path(path)
     if not p.is_file():
         raise WikitilaError(f"Datei nicht gefunden: {path}")
@@ -977,10 +1350,23 @@ def load_jsonl(path: str, required: dict) -> list[dict]:
             if not isinstance(g.get(key), typ):
                 raise WikitilaError(f"{path}:{i}: Feld '{key}' fehlt oder hat den falschen Typ "
                                     f"(erwartet {typ.__name__})")
-        out.append(g)
+        out.append((i, g))
     if not out:
         raise WikitilaError(f"{path} enthält keine Fälle.")
     return out
+
+
+def load_jsonl(path: str, required: dict) -> list[dict]:
+    """Fälle eines Golden Sets/eines Katalogs ohne Zeilennummern (siehe jsonl_cases)."""
+    return [g for _, g in jsonl_cases(path, required)]
+
+
+def require_case_terms(cases: list[tuple[int, dict]], path: str) -> None:
+    """Ein Fall ohne Suchbegriff wäre `nicht_belegt` mit Exit 0 — ein Bedienfehler als Antwortstatus.
+    Meldet Datei, Zeile und die erste betroffte Frage."""
+    ln, g = next(((ln, g) for ln, g in cases if not tokens(g["q"])), (0, None))
+    if g is not None:
+        raise WikitilaError(f"{path}:{ln}: Fall ({g['q'][:40]!r}) enthält keinen Suchbegriff (leer oder nur Stoppwörter)")
 
 
 def pct(values: list[float], p: float) -> float:
@@ -990,15 +1376,17 @@ def pct(values: list[float], p: float) -> float:
 
 
 def cmd_eval(root, cfg, a):
-    alle = load_jsonl(a.golden, {"q": str, "expect": list})
+    cases = jsonl_cases(a.golden, {"q": str, "expect": list})
     with contextlib.closing(require_index(root, cfg)) as c:
-        _eval(c, cfg, a, alle)
+        _eval(c, cfg, a, cases)
 
 
-def _eval(c, cfg, a, alle):
+def _eval(c, cfg, a, cases):
+    alle = [g for _, g in cases]
     gold = [g for g in alle if g["expect"]]   # Negativfälle (expect leer) misst validate_catalog.py, nicht eval
     if not gold:
         raise WikitilaError(f"Golden Set {a.golden} enthält keine Fälle mit erwarteter Datei (expect).")
+    require_case_terms(cases, a.golden)   # erst nach der `expect`-Prüfung: ganz ohne messbare Fälle ist der grundlegendere Fehler
     skipped = len(alle) - len(gold)
     variants = {"BM25": dict(graph=False, dense=False, filename=False, decision=False),
                 "BM25 + Dateiname": dict(graph=False, dense=False, filename=True, decision=False),
@@ -1031,28 +1419,52 @@ def _eval(c, cfg, a, alle):
                     print("   verfehlt:", g["q"][:90])
 
 
-def cmd_status(root, cfg):
-    c = connect(root, cfg, create=False)
-    q = lambda s: c.execute(s).fetchone()[0]
-    built = c.execute("select v from meta where k='built'").fetchone()
-    print(f"Dateien {q('select count(*) from files')}, Abschnitte {q('select count(*) from t')}, "
-          f"Link-Kanten {q('select count(*) from links')//2}, Entitäts-Zuordnungen {q('select count(*) from ent')}, "
-          f"Vektoren {q('select count(*) from emb')}, Stand {built[0] if built else '-'}")
+def cmd_status(root, cfg, a=None):
+    with contextlib.closing(connect(root, cfg, create=False)) as c:
+        q = lambda s: c.execute(s).fetchone()[0]
+        built = c.execute("select v from meta where k='built'").fetchone()
+        built = built[0] if built else None
+        fmt = index_format(c)
+        g_hints, g_nums = graph_hints(c, cfg, root)   # nach den Index-Hinweisen: derselbe Bestand, dieselbe Sicht
+        hints = list(cfg["_authority"].get("warnings", [])) + index_hints(c, cfg) + g_hints
+        if getattr(a, "json", False):
+            # JSON-Regel: auf stdout nur das Objekt; Register-Warnungen und Index-Hinweise stehen in `hints`
+            print(json.dumps({"version": __version__, "index_format": fmt, "format_current": fmt == INDEX_FORMAT,
+                              "built": built, "files": q("select count(*) from files"), "chunks": q("select count(*) from t"),
+                              "link_edges": q("select count(*) from links") // 2,
+                              "entity_assignments": q("select count(*) from ent"), "vectors": q("select count(*) from emb"),
+                              "hints": hints, "graph": g_nums}, ensure_ascii=False, indent=1))
+            return
+        print(f"Dateien {q('select count(*) from files')}, Abschnitte {q('select count(*) from t')}, "
+              f"Link-Kanten {q('select count(*) from links')//2}, Entitäts-Zuordnungen {q('select count(*) from ent')}, "
+              f"Vektoren {q('select count(*) from emb')}, Stand {built or '-'}")
     print("Embedding:", "an" if cfg["embedding"]["enabled"] else "aus", "| Decision-Modell:",
           cfg["decision"]["model"] if cfg["decision"]["enabled"] else "aus")
-    for w in cfg["_authority"].get("warnings", []):
+    for w in hints:
         print("Hinweis:", w)
-    for w in index_hints(c, cfg):
-        print("Hinweis:", w)
-    c.close()
 
 
 def index_hints(c, cfg) -> list[str]:
-    """Hinweise zum Indexzustand: veraltetes Format, Register-Pfade ohne Datei im Index."""
+    """Hinweise zum Indexzustand: veraltetes Format, beim letzten Build nicht Lesbares,
+    Register-Pfade ohne Datei im Index."""
     out = []
     fmt = index_format(c)
     if fmt != INDEX_FORMAT:
         out.append(f"Indexformat {fmt or 'alt'} ist veraltet (aktuell {INDEX_FORMAT}) — `build` baut ihn vollständig neu")
+    unr = unreadable_entries(c)
+    if unr:
+        out.append("Beim letzten Build nicht lesbar (letzter Indexstand): " + ", ".join(unr[:5])
+                   + (", …" if len(unr) > 5 else ""))
+    unex = unextractable_entries(c)
+    if unex:
+        pdf_miss = sorted(p for p, v in unex.items() if v.get("reason") == "fehlendes_paket")
+        sonst = sorted((p, v.get("reason", "")) for p, v in unex.items() if v.get("reason") != "fehlendes_paket")
+        if pdf_miss:
+            out.append(f"{len(pdf_miss)} PDF-Datei(en) ohne Extraktor (pypdf nicht installiert: `pip install pypdf`): "
+                       + ", ".join(pdf_miss[:5]) + (", …" if len(pdf_miss) > 5 else ""))
+        if sonst:
+            out.append(f"{len(sonst)} Datei(en) nicht extrahierbar: "
+                       + ", ".join(f"{p} ({r})" for p, r in sonst[:5]) + (", …" if len(sonst) > 5 else ""))
     reg = cfg.get("_authority") or {}
     paths = {p for (p,) in c.execute("select path from files")}
     regp = set(reg.get("meta", {})) | set(reg.get("superseded_by", {}))
@@ -1064,47 +1476,113 @@ def index_hints(c, cfg) -> list[str]:
     return out
 
 
+def graph_hints(c, cfg, root: Path) -> tuple[list[str], dict]:
+    """Diagnose des Graphen gegen den Index (ADR-010): was `build` aus graph.json zuordnen konnte — und wo
+    der Graph nichts beiträgt. Unter Windows waren es 55 statt 3.808 Zuordnungen, und nichts hat es gemeldet.
+
+    Rückgabe (Hinweise, Zahlen). Die Zahlen stehen in `status --json` unter `graph`:
+    present, documents (Dokument-Knoten), entity_edges (Dokument–Entität-Kanten, gleich gezählt wie in build),
+    resolved_entity_edges (davon mit indexierter Datei), only_index (indexierte Dateien ohne Dokument-Knoten),
+    only_graph (Dokument-Knoten ohne Index-Datei). Ohne graph.json alles 0 und kein Hinweis. Ist die Datei
+    unlesbar, ein Hinweis (derselbe wie in build) und die Zahlen null: „0“ wäre eine Aussage, die niemand prüfte.
+    Beispiele sind Pfade wie die Register-Hinweise — unmaskiert, sonst machte die 40-Zeichen-Regel sie unlesbar.
+    """
+    zero = {"present": False, "documents": 0, "entity_edges": 0, "resolved_entity_edges": 0,
+            "only_index": 0, "only_graph": 0}
+    g, err = _read_graph(root, cfg)
+    if g is None:
+        if err:
+            return [err], {**zero, "present": True, **{k: None for k in zero if k != "present"}}
+        return [], zero
+    paths = {p for (p,) in c.execute("select path from files")}
+    nodes, edges = _graph_parts(g)
+    docs = {i: src_norm(n.get("source_file")) for i, n in nodes.items() if n.get("file_type") == "document"}
+    nums = {**zero, "present": True, "documents": len(docs)}
+    lost = set()   # Dokument-Knoten mit Entitäts-Kanten, deren Pfad zu keiner indexierten Datei passt
+    for e in edges:
+        pair = _doc_entity(nodes.get(e.get("source")), nodes.get(e.get("target")))
+        if not pair:
+            continue
+        nums["entity_edges"] += 1
+        if docs[pair[0]["id"]] in paths:
+            nums["resolved_entity_edges"] += 1
+        else:
+            lost.add(pair[0]["id"])
+    only_index = sorted(paths - set(docs.values()))
+    only_graph = sorted(p for p in docs.values() if p not in paths)
+    nums["only_index"], nums["only_graph"] = len(only_index), len(only_graph)
+    out = []
+    if lost:
+        bsp = sorted(docs[i] or str(nodes[i].get("label") or i) for i in lost)[:3]
+        out.append(f"Graph: {len(lost)} Dokument-Knoten mit Entitäts-Kanten passen zu keiner indexierten Datei "
+                   f"(Pfadformat oder Scope?) — Beispiel: {', '.join(bsp)}")
+    if docs and (only_index or only_graph):
+        teile = []
+        if only_index:
+            teile.append(f"{len(only_index)} indexierte Dateien ohne Dokument-Knoten im Graph (noch nicht extrahiert?)")
+        if only_graph:
+            teile.append(f"{len(only_graph)} Dokument-Knoten ohne Index-Datei (gelöscht, ignoriert oder versteckt?)")
+        bsp = (only_index[:2] + only_graph[:2])[:3]   # beide Seiten zeigen, solange der Platz reicht
+        out.append(f"Graph und Index weichen ab: {', '.join(teile)} — Beispiele: {', '.join(bsp)}")
+    return out, nums
+
+
 def cmd_manifest(root: Path, cfg: dict, a):
     """Coverage-Report: Was ist auf der Platte, was ist indexiert, was ist warum ausgeschlossen.
 
     Schreibt `.wikitila/source_manifest.json` und druckt eine Kurzfassung. Scope = include_ext
-    (Markdown laut Entscheidung 2026-11-14); alles andere wird als „nach Typ ausgeschlossen“ geführt.
+    (ADR-013: Markdown/Text und Office-Formate); alles andere wird als „nach Typ ausgeschlossen“ geführt.
     """
     from collections import Counter
     db = root / cfg["index"]["db"]
     indexed = []
+    unex_index: dict[str, dict] = {}
     if db.exists():
         with contextlib.closing(connect(root, cfg)) as c:
             indexed = [p for (p,) in c.execute("select path from files")]
+            unex_index = unextractable_entries(c)
     pats = load_ignore(root, cfg)
-    exts = tuple(cfg["corpus"]["include_ext"])
+    exts = tuple(e.lower() for e in cfg["corpus"]["include_ext"])
     disk = Counter()
     indexed_ext = Counter(Path(p).suffix.lower() or "(none)" for p in indexed)
     excl_type = Counter()
     excl_ignore = Counter()
+    excl_hidden = Counter()   # versteckte Dateien und Ordner (ADR-011); ein Ordner zählt einmal
+    unex_reason = Counter()   # nicht extrahierbare Dateien im Scope (ADR-013)
+    locked_dirs = []   # nicht lesbare Ordner (eigener os.walk hier, derselbe onerror wie walk())
     oversized = unreadable = outside = 0
-    for r, dirs, files in os.walk(root):
+    for r, dirs, files in os.walk(root, onerror=_on_walk_error(root, locked_dirs)):
         rr = os.path.relpath(r, root).replace(os.sep, "/")
         rr = "" if rr == "." else rr
-        dirs[:] = [d for d in dirs if not d.startswith(".git") and d != "node_modules"
-                   and not ignored((rr + "/" + d).lstrip("/"), pats)]
+        keep = [d for d in dirs if not d.startswith(".git") and d != "node_modules"]
+        for d in keep:
+            if not versteckt_ok(d, cfg) and not ignored((rr + "/" + d).lstrip("/"), pats):
+                excl_hidden["(Ordner)"] += 1
+        dirs[:] = [d for d in keep if versteckt_ok(d, cfg) and not ignored((rr + "/" + d).lstrip("/"), pats)]
         for n in files:
             rel = (rr + "/" + n).lstrip("/")
             ext = Path(n).suffix.lower() or "(none)"
-            if ignored(rel, pats):
+            if ignored(rel, pats):   # ausdrücklich Ignoriertes war schon vorher draußen: zählt nicht als neu ausgeschlossen
                 excl_ignore[ext] += 1
-                continue
-            disk[ext] += 1
-            if not n.endswith(exts):
-                excl_type[ext] += 1
-            elif not inside_root(root, rel):
-                outside += 1   # Symlink aus dem Ordner heraus oder ins Leere (F7)
+            elif not versteckt_ok(n, cfg):
+                excl_hidden[ext] += 1
             else:
-                try:
-                    if (root / rel).stat().st_size > MAX_FILE_BYTES:
-                        oversized += 1
-                except OSError:
-                    unreadable += 1
+                disk[ext] += 1
+                if not n.lower().endswith(exts):
+                    excl_type[ext] += 1
+                elif not inside_root(root, rel):
+                    outside += 1   # Symlink aus dem Ordner heraus oder ins Leere (F7)
+                else:
+                    try:
+                        if (root / rel).stat().st_size > _size_limit(rel, cfg):
+                            oversized += 1
+                        elif rel in unex_index:
+                            unex_reason[unex_index[rel].get("reason") or "beschaedigt"] += 1
+                        elif not EX.extractor_verfuegbar(ext):
+                            unex_reason["fehlendes_paket"] += 1
+                    except OSError:
+                        unreadable += 1
+    unreadable += len(locked_dirs)
     total_disk = sum(disk.values())
     manifest = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -1116,60 +1594,111 @@ def cmd_manifest(root: Path, cfg: dict, a):
             "in_scope_on_disk": sum(v for e, v in disk.items() if e in exts),
             "excluded_type": sum(excl_type.values()),
             "excluded_ignore": sum(excl_ignore.values()),
+            "excluded_hidden": sum(excl_hidden.values()),
             "oversized_skipped": oversized,
-            "oversized_limit_bytes": MAX_FILE_BYTES,
+            "oversized_limit_bytes": _size_limit("a.txt", cfg),
+            "oversized_binary_limit_bytes": int(cfg["corpus"]["max_binary_bytes"]),
             "symlink_outside_root": outside,
             "unreadable": unreadable,
+            "unextractable": sum(unex_reason.values()),
         },
         "indexed_by_ext": dict(sorted(indexed_ext.items())),
         "excluded_type_by_ext": dict(sorted(excl_type.items())),
         "excluded_ignore_by_ext": dict(sorted(excl_ignore.items())),
+        "excluded_hidden_by_ext": dict(sorted(excl_hidden.items())),
+        "unextractable_by_reason": dict(sorted(unex_reason.items())),
     }
     mf = db.parent / "source_manifest.json"
     mf.parent.mkdir(parents=True, exist_ok=True)
     mf.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+    if getattr(a, "json", False):
+        print(json.dumps(manifest, ensure_ascii=False, indent=1))   # dasselbe Objekt wie die Datei, statt des Textes
+        return
     print(f"Source-Manifest: {total_disk} Dateien auf Disk, {len(indexed)} indexiert "
           f"({', '.join(exts)}), {sum(excl_type.values())} nach Typ ausgeschlossen, "
-          f"{sum(excl_ignore.values())} ignoriert, {oversized} zu groß übersprungen, "
-          f"{outside} Symlinks außerhalb, {unreadable} unlesbar")
+          f"{sum(excl_ignore.values())} ignoriert, {sum(excl_hidden.values())} versteckt ausgeschlossen, "
+          f"{oversized} zu groß übersprungen, {outside} Symlinks außerhalb, {unreadable} unlesbar"
+          + (f", {sum(unex_reason.values())} nicht extrahierbar" if unex_reason else ""))
     print("  Indexiert nach Typ:", ", ".join(f"{e} {n}" for e, n in sorted(indexed_ext.items())))
     print("  Ausgeschlossen (Top):", ", ".join(f"{e} {n}" for e, n in excl_type.most_common(8)))
+    if unex_reason:
+        print("  Nicht extrahierbar:", ", ".join(f"{r} {n}" for r, n in sorted(unex_reason.items())))
+    legacy = {e: n for e, n in excl_type.items() if e in EX.LEGACY_OFFICE_EXTS}
+    if legacy:
+        print("  Hinweis Legacy-Office:", ", ".join(f"{e} {n}" for e, n in sorted(legacy.items())),
+              "— alte Binärformate (.doc/.xls/.ppt) in .docx/.xlsx/.pptx oder .odt/.ods/.odp speichern")
     print(f"  Manifest: {mf}")
 
 
 def cmd_check(root: Path, cfg: dict, a) -> bool:
-    """Index-/Quellstand-Abgleich (P0-5): meldet Drift zwischen Index und Disk, ohne zu bauen.
+    """Index-/Quellstand-Abgleich: meldet Drift zwischen Index und Disk, ohne zu bauen.
 
-    Rückgabe: True bei Drift (neu/geändert/entfernt), False wenn Index aktuell ist.
+    Nutzt Rohbyte-Hashing (entpackt keine Office-/PDF-Dateien). Deterministisch nicht extrahierbare
+    Dateien (meta.unextractable) mit unverändertem Hash erzeugen keinen Endlos-Drift; sobald sich die
+    Datei ändert oder pypdf nachinstalliert wird, gilt das als Drift.
+    Rückgabe: True bei Drift, False wenn Index aktuell ist. main() endet bei True mit Exit 1 (ADR-007).
     """
     db = root / cfg["index"]["db"]
     known = {}
+    known_unex = {}
     fmt_alt = False
-    if db.exists():
+    exists = db.exists()
+    if exists:
         with contextlib.closing(connect(root, cfg)) as c:
             known = {p: s for p, s in c.execute("select path, sha from files")}
-            fmt_alt = bool(known) and index_format(c) != INDEX_FORMAT
-    if not db.exists():
-        print(f"  Kein Index unter {db}.")
+            known_unex = unextractable_entries(c)
+            fmt_alt = bool(known or known_unex) and index_format(c) != INDEX_FORMAT
     seen = {}
-    for rel in walk(root, cfg):
-        raw = read_source(root, rel)
-        if raw is None:
+    unreadable = []
+    for rel in walk(root, cfg, unreadable):
+        sha, why = source_fingerprint(root, rel, cfg)
+        if sha is None:
+            if why == "unlesbar":
+                unreadable.append(rel)
             continue
-        seen[rel] = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()
-    new_changed = [p for p, s in seen.items() if known.get(p) != s]
-    removed = [p for p in known if p not in seen]
-    drift = bool(new_changed or removed or fmt_alt)
+        seen[rel] = sha
+    unreadable = sorted(set(unreadable))
+    still_unex: list[dict] = []
+    new_changed: list[str] = []
+    for p, s in sorted(seen.items()):
+        if known.get(p) == s:
+            continue
+        prev_u = known_unex.get(p)
+        if prev_u and prev_u.get("sha") == s:
+            reason = prev_u.get("reason", "")
+            if not (reason == "fehlendes_paket" and EX.extractor_verfuegbar(Path(p).suffix)):
+                still_unex.append({"path": p, "reason": reason})
+                continue
+        new_changed.append(p)
+    all_known = {**known, **{p: v.get("sha", "") for p, v in known_unex.items()}}
+    present = retained(all_known, set(seen), unreadable)   # wie build: Unlesbares gilt nicht als entfernt
+    removed = sorted(p for p in all_known if p not in present)
+    drift = bool(new_changed or removed or fmt_alt or unreadable)
+    if getattr(a, "json", False):
+        print(json.dumps({"drift": drift, "index_exists": exists, "format_outdated": fmt_alt,
+                          "counts": {"scope": len(seen), "indexed": len(known), "new_changed": len(new_changed),
+                                     "removed": len(removed), "unreadable": len(unreadable)},
+                          "new_changed": new_changed, "removed": removed, "unreadable": unreadable,
+                          "unextractable": still_unex},
+                         ensure_ascii=False, indent=1))
+        return drift
+    if not exists:
+        print(f"  Kein Index unter {db}.")
     if fmt_alt:
         print(f"  Indexformat veraltet (aktuell {INDEX_FORMAT}) — `build` baut den Index vollständig neu.")
     print(f"Quellstand: {len(seen)} Dateien im Scope, Index: {len(known)} Dateien, "
-          f"{len(new_changed)} neu/geändert, {len(removed)} entfernt")
+          f"{len(new_changed)} neu/geändert, {len(removed)} entfernt"
+          + (f", {len(still_unex)} nicht extrahierbar" if still_unex else ""))
     if drift:
         print("  Drift erkannt — `wikitila.py --root . build` ausführen.")
         for p in new_changed[:8]:
             print(f"    neu/geändert: {p}")
         for p in removed[:8]:
             print(f"    entfernt: {p}")
+        if unreadable:
+            print(f"  Nicht lesbar: {len(unreadable)} (gesperrt, Cloud-Platzhalter, Rechte?)")
+            for p in unreadable[:8]:
+                print(f"    nicht lesbar: {p}")
     else:
         print("  OK — Index stimmt mit dem Quellstand überein (kein Drift).")
     return drift
@@ -1253,15 +1782,18 @@ def cmd_lint(root: Path, cfg: dict, a) -> bool:
 
     if a.all:
         ergebnisse, ok, ausgenommen = [], 0, 0
-        for rel in walk(root, cfg):
+        unlesbar = []   # nicht lesbare Dateien und Ordner: übersprungen, aber gezählt (ADR-012)
+        for rel in walk(root, cfg, unlesbar):
             if not rel.lower().endswith(LINT_EXT):
                 continue  # .txt u. a.: kein Frontmatter-Format, nicht Teil der Schreib-Konvention
             if lint_excluded(rel, pats) or (cutoff is not None and os.path.getmtime(root / rel) < cutoff):
                 ausgenommen += 1
                 continue
-            raw = read_source(root, rel)
+            raw, why = read_source(root, rel)
             if raw is None:
-                continue
+                if why == "unlesbar":
+                    unlesbar.append(rel)
+                continue   # zu groß: wie bisher übersprungen, ein Scope-Ausschluss
             e = pruefe(rel, raw)
             if e["errors"] or e["notes"]:
                 ergebnisse.append(e)
@@ -1269,13 +1801,15 @@ def cmd_lint(root: Path, cfg: dict, a) -> bool:
                 ok += 1
         ver = [e for e in ergebnisse if e["errors"]]
         hin = [e for e in ergebnisse if not e["errors"]]
+        n_unlesbar = len(set(unlesbar))
         if a.json:
             print(json.dumps({"checked": ok + len(ergebnisse), "ok": ok, "notes": len(hin),
-                              "violations": len(ver), "excluded": ausgenommen,
+                              "violations": len(ver), "excluded": ausgenommen, "unreadable": n_unlesbar,
                               "files": ergebnisse}, ensure_ascii=False, indent=1))
         else:
             print(f"Lint: {ok + len(ergebnisse)} geprüft, {ok} konform, {len(hin)} mit Hinweisen, "
-                  f"{len(ver)} mit Verstößen, {ausgenommen} ausgenommen")
+                  f"{len(ver)} mit Verstößen, {ausgenommen} ausgenommen"
+                  + (f", {n_unlesbar} nicht lesbar" if n_unlesbar else ""))
             for e in ergebnisse:
                 tag = "VERSTOSS" if e["errors"] else "HINWEIS"
                 erstes = e["errors"][0] if e["errors"] else e["notes"][0]
@@ -1300,8 +1834,10 @@ def cmd_lint(root: Path, cfg: dict, a) -> bool:
         else:
             print(f"AUSGENOMMEN — {rel} fällt nicht unter die Schreib-Konvention ([lint] exclude bzw. kein .md)")
         return False
-    raw = read_source(root, rel)
+    raw, why = read_source(root, rel)
     if raw is None:
+        if why == "unlesbar":   # getrennt von „zu groß“: ein Lese-Fehler ist ein Zustand (Sperre, Platzhalter), keine Eigenschaft
+            raise WikitilaError(f"Datei nicht lesbar (gesperrt, Cloud-Platzhalter, fehlende Rechte?): {rel}")
         raise WikitilaError(f"Datei unlesbar oder zu gross: {rel}")
     e = pruefe(rel, raw)
     if a.json:
@@ -1329,7 +1865,343 @@ def positive_int(v: str) -> int:
     return n
 
 
+def sqlite_hint(msg: str) -> str:
+    """Zusatz zur SQLite-Fehlermeldung in main(): sagt, was zu tun ist. Der Index wartet 30 s auf die Sperre
+    (connect); kommt sie trotzdem, läuft meist noch ein anderer build."""
+    m = msg.lower()
+    if "locked" in m or "busy" in m:
+        return " — ein anderer build läuft noch (30 s gewartet). Später erneut ausführen."
+    if "fts5" in m:
+        return " — dieses SQLite hat kein FTS5; ein Python mit FTS5-fähigem SQLite nutzen"
+    if any(x in m for x in ("malformed", "not a database")):
+        return " — Index beschädigt? `.wikitila/` löschen und `build` erneut ausführen"
+    return ""
+
+
+# ---------- Installation und Gesundheitsprüfung ----------
+LEERES_REGISTER = {
+    "version": "1.0",
+    "convention": "authority_confirmed=false heißt Vorschlag; nur der menschliche Owner setzt true und ändert "
+                  "authority/canonical/supersedes. Aufbau der Einträge: authority_register.example.json im LLM-Wikitila-Repo.",
+    "entries": [],
+}
+CLOUD_LAUFWERKE = ("onedrive", "dropbox", "google drive", "icloud", "nextcloud", "syncthing", "googledrive")
+
+
+def sichere_indexdatei(db: Path, neu: bool) -> str | None:
+    """Indexdatei nur für den Eigentümer lesbar (Modus 0600): Sie enthält Volltext, und mit der üblichen
+    umask wäre sie für jeden lokalen Nutzer lesbar. Direkt nach dem Öffnen, damit auch das SQLite-Journal
+    den Modus erbt. Gilt nur für POSIX; unter Windows gibt es keinen Dateimodus.
+    Rückgabe: Hinweis, wenn eine schon vorhandene Datei angepasst wurde, sonst None."""
+    if os.name == "nt":
+        return None
+    try:
+        war = db.stat().st_mode & 0o777
+        if war != 0o600:
+            os.chmod(db, 0o600)
+    except OSError:
+        return None
+    if war != 0o600 and not neu:
+        return (f"Indexdatei {db.name} auf Modus 0600 gesetzt (nur für den Eigentümer lesbar, sie enthält "
+                f"Volltext; vorher {war:04o})")
+    return None
+
+
+def _als_json(fn, *args):
+    """Befehl mit --json aufrufen und stdout abfangen: liefert (Objekt, Rückgabewert des Befehls)."""
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = fn(*args, argparse.Namespace(json=True))
+    return json.loads(buf.getvalue()), rc
+
+
+def config_aus_vorgaben() -> str:
+    """wikitila.toml aus DEFAULTS, für ein installiertes Paket, in dem config.example.toml fehlt.
+    Die Vorlage im Repo bleibt das Vorbild (mit Erklärungen); hier stehen dieselben Schlüssel und Werte."""
+    def wert(v):
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        if isinstance(v, str):
+            return json.dumps(v, ensure_ascii=False)   # TOML-Grundzeichenkette, wie JSON
+        if isinstance(v, (int, float)):
+            return str(v)
+        return "[" + ", ".join(wert(x) for x in v) + "]"
+    zeilen = ["# LLM-Wikitila: Konfiguration (aus den Vorgaben erzeugt; Vorlage mit Erklärungen: config.example.toml im Repo)", ""]
+    for sec, val in DEFAULTS.items():
+        zeilen += [f"[{sec}]"] + [f"{k} = {wert(v)}" for k, v in val.items()] + [""]
+    return "\n".join(zeilen)
+
+
+def cmd_init(root: Path, a) -> dict:
+    """Einrichtung in einem Ziel-Ordner, idempotent und für jede Plattform (die Installationslogik zog
+    von install.sh hierher; das Skript ist seither dünne Hülle). Legt wikitila.toml (aus config.example.toml
+    neben dem Werkzeug) und ein leeres authority_register.json an, trägt .wikitila/ in die .gitignore eines
+    Git-Repos ein, baut den Index, gleicht ab und zeigt den Status."""
+    hier = Path(__file__).resolve().parent
+    erg = {"ordner": str(root), "config_neu": False, "register_neu": False, "gitignore_neu": False}
+    if not (root / "wikitila.toml").exists():
+        vorlage = hier / "config.example.toml"
+        if vorlage.exists():
+            (root / "wikitila.toml").write_bytes(vorlage.read_bytes())
+        else:   # installiertes Paket ohne die Vorlagendatei: aus den Vorgaben erzeugen
+            (root / "wikitila.toml").write_text(config_aus_vorgaben(), encoding="utf-8")
+        erg["config_neu"] = True
+    if not (root / "authority_register.json").exists():
+        (root / "authority_register.json").write_text(
+            json.dumps(LEERES_REGISTER, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        erg["register_neu"] = True
+    # Der Index enthält Volltext: in Git-Repos .wikitila/ in die .gitignore aufnehmen (ADR-003)
+    gi = root / ".gitignore"
+    if (root / ".git").exists():
+        alt = gi.read_text(encoding="utf-8", errors="ignore") if gi.exists() else ""
+        if not any(zeile.strip() == ".wikitila/" for zeile in alt.splitlines()):
+            with open(gi, "a", encoding="utf-8") as f:
+                f.write(("" if not alt or alt.endswith("\n") else "\n")
+                        + "\n# LLM-Wikitila-Index (Volltext, nie committen)\n.wikitila/\n")
+            erg["gitignore_neu"] = True
+    cfg = load_cfg(root)
+    if getattr(a, "json", False):
+        erg["build"], _ = _als_json(cmd_build, root, cfg)
+        erg["check"], erg["drift"] = _als_json(cmd_check, root, cfg)
+        erg["status"], _ = _als_json(cmd_status, root, cfg)
+    else:
+        print("== Index bauen ==")
+        cmd_build(root, cfg, a)
+        print("== Index-/Quellstand-Abgleich ==")
+        erg["drift"] = cmd_check(root, cfg, a)
+        print("== Status ==")
+        cmd_status(root, cfg, a)
+    # Bleibt nach dem eigenen Build Drift, schreibt gerade jemand anderes: kein Fehler der Einrichtung.
+    hinweis = None
+    if erg["drift"]:
+        hinweis = ("Index und Quellstand weichen direkt nach dem Build ab: Schreibt gerade eine andere Sitzung? "
+                   "`check` einmal wiederholen.")
+    if getattr(a, "json", False):
+        print(json.dumps({**erg, "hinweis": hinweis}, ensure_ascii=False, indent=1))
+        return erg
+    print(f"\nLLM-Wikitila ist eingerichtet in {root}. Nächste Schritte:")
+    print("  1. authority_register.json befüllen (kanonische Quellen je Thema, siehe docs/authority-register.de.md)")
+    print(f"  2. Suche testen:        python wikitila.py --root {root} search \"Ihre Frage\" -k 5")
+    print(f"  3. Schreibseite prüfen: python wikitila.py --root {root} lint --all")
+    print("  4. optional der Wissensgraph (Ollama und Graphify, siehe docs/installation.de.md)")
+    print(f"  5. Gesundheitsprüfung:  python wikitila.py --root {root} doctor")
+    if hinweis:
+        print("Hinweis:", hinweis)
+    return erg
+
+
+def config_abweichungen(root: Path) -> list[str]:
+    """Unbekannte Sektionen und Schlüssel in wikitila.toml, dieselbe Sicht wie check_cfg, aber ohne Ausgabe."""
+    env = os.environ.get("WIKITILA_CONFIG")
+    p = Path(env) if env else root / "wikitila.toml"
+    if tomllib is None or not p.exists():
+        return []
+    try:
+        over = tomllib.loads(p.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return []   # den Fehler meldet load_cfg
+    out = []
+    for sec, val in over.items():
+        if sec not in DEFAULTS or not isinstance(val, dict):
+            out.append(f"[{sec}]")
+        else:
+            out += [f"{sec}.{k}" for k in val if k not in DEFAULTS[sec]]
+    return out
+
+
+def doctor_befunde(root: Path, cfg: dict, a) -> list[dict]:
+    """Gesundheitsprüfung (Plan 2026-11-30-partnerreview, 4.1): Umwelt, Konfiguration, Scope, Ordner, Index,
+    Register, Graph und auf Wunsch die Schreibseite. Jeder Eintrag trägt einen stabilen `code`, eine Meldung
+    und einen Lösungshinweis. Stufe „befund“ heißt handeln (Exit 1), „hinweis“ nur wissen (Exit 0)."""
+    bef = []
+
+    def add(level, code, message, hint):
+        bef.append({"level": level, "code": code, "message": message, "hint": hint})
+
+    try:
+        with contextlib.closing(sqlite3.connect(":memory:")) as c:
+            c.execute("create virtual table t using fts5(x)")
+    except sqlite3.Error as e:
+        add("befund", "ENV_KEIN_FTS5", f"Dieses SQLite kann kein FTS5 ({str(e)[:80]}).",
+            "Ein anderes Python mit FTS5-fähigem SQLite nutzen und dem Werkzeug mit PYTHON= vorgeben.")
+    unb = config_abweichungen(root)
+    if unb:
+        add("hinweis", "KONFIG_UNBEKANNT",
+            f"wikitila.toml enthält Unbekanntes, das ignoriert wird: {', '.join(unb[:8])}.",
+            "Schreibweise prüfen: Diese Werte wirken sonst nicht.")
+    # Scope und Ordner: nur Namen lesen, auch auf großen Beständen schnell
+    pats, exts = load_ignore(root, cfg), tuple(e.lower() for e in cfg["corpus"]["include_ext"])
+    versteckt = pdf_count = legacy_count = 0
+    for r, dirs, files in os.walk(root):
+        rr = os.path.relpath(r, root).replace(os.sep, "/")
+        dirs[:] = [d for d in dirs if not d.startswith(".git") and d != "node_modules" and versteckt_ok(d, cfg)
+                   and not ignored((rr + "/" + d) if rr != "." else d, pats)]
+        for n in files:
+            rel = (rr + "/" + n).lstrip("/") if rr != "." else n
+            if ignored(rel, pats):
+                continue
+            nl = n.lower()
+            if nl.endswith(exts) and not versteckt_ok(n, cfg):
+                versteckt += 1
+            elif versteckt_ok(n, cfg):
+                ext = Path(nl).suffix
+                if ext == ".pdf" and ".pdf" in exts:
+                    pdf_count += 1
+                elif ext in EX.LEGACY_OFFICE_EXTS:
+                    legacy_count += 1
+    if versteckt:
+        add("hinweis", "SCOPE_VERSTECKT",
+            f"Mindestens {versteckt} versteckte Dateien mit indexierbarer Endung liegen außerhalb des Index.",
+            "Das ist der Standard: Gelöschte Notizen in .trash/ sollen nicht antworten. Gewollt? Sonst den Ordner "
+            "sichtbar anlegen oder den Namen in [corpus] include_hidden eintragen.")
+    if pdf_count and not EX.pdf_verfuegbar():
+        add("hinweis", "OFFICE_PDF_EXTRA_FEHLT",
+            f"{pdf_count} PDF-Datei(en) im Scope, aber das optionale Paket pypdf ist nicht installiert.",
+            "`pip install pypdf` installieren, um PDFs zu indexieren, oder `.pdf` aus [corpus] include_ext entfernen.")
+    if legacy_count:
+        add("hinweis", "OFFICE_LEGACY_VORHANDEN",
+            f"{legacy_count} ältere Office-Binärdatei(en) (.doc/.xls/.ppt) im Ordner werden nicht direkt indexiert.",
+            "In moderne Formate (.docx/.xlsx/.pptx oder .odt/.ods/.odp) speichern.")
+    if cfg["corpus"].get("include_hidden"):
+        add("hinweis", "SCOPE_INCLUDE_HIDDEN",
+            f"Trotz verstecktem Namen im Index: {', '.join(cfg['corpus']['include_hidden'])}.",
+            "Graphify überspringt versteckte Ordner: Der Inhalt hat keinen Platz im Graphen.")
+    if not (root / cfg["corpus"]["ignore_file"]).exists():
+        add("hinweis", "IGNORE_FEHLT", f"Keine {cfg['corpus']['ignore_file']} im Ordner.",
+            "Ausschlüsse festlegen (Fremdcode, Kopien, Archive), sonst zählt alles zum Scope.")
+    cloud = [n for n in CLOUD_LAUFWERKE if n in str(root).lower().replace("\\", "/")]
+    if cloud:
+        add("hinweis", "CLOUD_ORDNER", f"Der Ordner liegt in einem Cloud-Laufwerk ({cloud[0]}).",
+            ".wikitila/ von der Synchronisation ausschließen; bei Bedarf geladene Platzhalter laden beim "
+            "Indexieren den ganzen Bestand herunter.")
+    if os.name == "nt" and len(str(root)) > 150:
+        add("hinweis", "PFAD_LAENGE", f"Der Pfad des Ordners ist {len(str(root))} Zeichen lang.",
+            "Lange Pfade in Windows freischalten oder den Ordner höher im Baum anlegen (Installation, Abschnitt Windows).")
+    db = root / cfg["index"]["db"]
+    if not db.exists():
+        add("befund", "INDEX_FEHLT", f"Kein Index unter {db}.", "`wikitila.py --root <ordner> build` ausführen.")
+    else:
+        try:
+            c = connect(root, cfg, create=False)
+        except sqlite3.Error as e:
+            c = None
+            add("befund", "INDEX_BESCHAEDIGT", f"Der Index lässt sich nicht öffnen ({str(e)[:80]}).",
+                "`doctor --fix` baut ihn neu auf.")
+        if c is not None:
+            with contextlib.closing(c):
+                q = lambda s: c.execute(s).fetchone()[0]
+                fmt = index_format(c)
+                if fmt != INDEX_FORMAT:
+                    add("befund", "FORMAT_VERALTET", f"Indexformat {fmt or 'alt'} ist veraltet (aktuell {INDEX_FORMAT}).",
+                        "`build` baut den Index vollständig neu.")
+                if not q("select count(*) from files"):
+                    add("befund", "INDEX_LEER", "Der Index enthält keine Datei.",
+                        "`build` ausführen; ist der Ordner leer, oder schließt die Ignore-Datei alles aus?")
+                else:
+                    n_t, n_ch = q("select count(*) from t"), q("select count(*) from chunks")
+                    waisen = q("select count(*) from chunks c left join t on t.rowid=c.cid where t.rowid is null")
+                    ohne = q("select count(*) from files f where not exists (select 1 from chunks where path=f.path)")
+                    if n_t != n_ch or waisen or ohne:
+                        add("befund", "CHUNKS_INKONSISTENT",
+                            f"Die Zuordnung der Abschnitte ist beschädigt ({n_t} Abschnitte, {n_ch} Zuordnungen, "
+                            f"{waisen} verwaist, {ohne} Dateien ohne Abschnitt).",
+                            "`doctor --fix` baut den Index sauber neu.")
+                    unr = unreadable_entries(c)
+                    if unr:
+                        add("hinweis", "INDEX_UNLESBAR", "Beim letzten Build nicht lesbar (letzter Indexstand): "
+                            + ", ".join(unr[:5]),
+                            "Datei entsperren, Platzhalter lokal verfügbar machen oder Rechte setzen, dann `build`.")
+                    unex = {p: v for p, v in unextractable_entries(c).items() if v.get("reason") != "fehlendes_paket"}
+                    if unex:
+                        bsp = [f"{p} ({v.get('reason')})" for p, v in sorted(unex.items())[:5]]
+                        add("hinweis", "OFFICE_UNEXTRAHIERBAR",
+                            f"{len(unex)} Datei(en) nicht extrahierbar (verschlüsselt, beschädigt oder ohne Text): "
+                            + ", ".join(bsp),
+                            "Passwortschutz entfernen, beschädigte Datei reparieren oder Scan-PDF per OCR aufbereiten.")
+                    reg = cfg.get("_authority") or {}
+                    paths = {p for (p,) in c.execute("select path from files")}
+                    fehlt = sorted((set(reg.get("meta", {})) | set(reg.get("superseded_by", {}))) - paths)
+                    if fehlt:
+                        add("hinweis", "REGISTER_PFAD_FEHLT",
+                            f"{len(fehlt)} Register-Pfad(e) zeigen auf keine indexierte Datei: {', '.join(fehlt[:5])}.",
+                            "Tippfehler, verschoben oder ignoriert? Pfad im Register korrigieren.")
+                if getattr(a, "deep", False) and q("pragma integrity_check") != "ok":
+                    add("befund", "INDEX_BESCHAEDIGT", "SQLite meldet einen beschädigten Index.",
+                        "`doctor --fix` oder `.wikitila/` löschen und `build`.")
+                for h in graph_hints(c, cfg, root)[0]:
+                    if "unlesbar" in h:
+                        add("befund", "GRAPH_UNLESBAR", h, "graph.json ist beschädigt: `wikitila_graph.py build` erneut ausführen.")
+                    elif h.startswith("Graph:"):
+                        add("hinweis", "GRAPH_PFADE", h, "Bei altem Cache `wikitila_graph.py migrate-cache --write`, dann Graph "
+                            "und Index neu bauen; sonst Scope angleichen (`.graphifyignore`, versteckte Ordner).")
+                    else:
+                        add("hinweis", "GRAPH_SCOPE", h, "Noch nicht extrahierte Dateien: `wikitila_graph.py run`; sonst Scope angleichen.")
+        if os.name != "nt" and db.exists() and db.stat().st_mode & 0o077:
+            add("hinweis", "INDEX_RECHTE", f"Die Indexdatei ist für andere lokale Nutzer lesbar (Modus "
+                f"{db.stat().st_mode & 0o777:04o}); sie enthält Volltext.", "`build` setzt den Modus 0600.")
+    if getattr(a, "lint", False):   # Schreibseite: liest den Bestand, deshalb nur auf Wunsch
+        lpats = [str(p) for p in (cfg.get("lint", {}).get("exclude") or [])]
+        verstoesse = sum(1 for rel in walk(root, cfg)
+                         if rel.lower().endswith(LINT_EXT) and not lint_excluded(rel, lpats)
+                         and (roh := read_source(root, rel))[0] and lint_text(roh[0], cfg)[0])
+        if verstoesse:
+            add("hinweis", "LINT_VERSTOSSE", f"{verstoesse} Dateien verletzen den Schreib-Vertrag (Frontmatter).",
+                "`wikitila.py lint --all` zeigt welche; Pflichtfelder und Ausnahmen in [lint].")
+    return bef
+
+
+def index_neu_aufbauen(root: Path, cfg: dict, a) -> dict:
+    """Erzwingt den vollständigen Neuaufbau: Bei lesbarem Index das Format zurücksetzen (build baut dann
+    alles neu), bei beschädigter Datei die Indexdatei entfernen. Der Index ist ein abgeleitetes Artefakt."""
+    db = root / cfg["index"]["db"]
+    art = "Vollneubau"
+    if db.exists():
+        try:
+            with contextlib.closing(connect(root, cfg)) as c:
+                c.execute("delete from meta where k='format'"); c.commit()
+        except sqlite3.Error:
+            for alt in (db, Path(f"{db}-journal"), Path(f"{db}-wal"), Path(f"{db}-shm")):
+                alt.unlink(missing_ok=True)
+            art = "Indexdatei entfernt und neu aufgebaut"
+    if getattr(a, "json", False):
+        build, _ = _als_json(cmd_build, root, cfg)
+        return {"art": art, "build": build}
+    print(f"== Neuaufbau ({art}) ==")
+    cmd_build(root, cfg, a)
+    return {"art": art}
+
+
+def cmd_doctor(root: Path, cfg: dict, a) -> bool:
+    """Gesundheitsprüfung: sammelt die Befunde; `--fix` baut einen fehlenden, veralteten oder beschädigten
+    Index sauber neu, bevor erneut geprüft wird. Rückgabe: True bei mindestens einem Befund (Exit 1)."""
+    fix = None
+    if getattr(a, "fix", False):
+        codes = {b["code"] for b in doctor_befunde(root, cfg, a)}
+        if codes & {"INDEX_FEHLT", "FORMAT_VERALTET", "CHUNKS_INKONSISTENT", "INDEX_BESCHAEDIGT"}:
+            fix = index_neu_aufbauen(root, cfg, a)
+    bef = doctor_befunde(root, cfg, a)
+    n_befund = sum(1 for b in bef if b["level"] == "befund")
+    if getattr(a, "json", False):
+        print(json.dumps({"ok": n_befund == 0, "python": sys.version.split()[0], "sqlite": sqlite3.sqlite_version,
+                          "findings": bef, **({"fix": fix} if fix else {})}, ensure_ascii=False, indent=1))
+        return n_befund > 0
+    print(f"Doctor: {root}")
+    for b in bef:
+        print(("BEFUND: " if b["level"] == "befund" else "Hinweis: ") + b["message"])
+        if b["hint"]:
+            print(f"  → {b['hint']}")
+    if not bef:
+        print("OK — keine Befunde.")
+    print(f"{n_befund} Befund(e), {len(bef) - n_befund} Hinweis(e)")
+    return n_befund > 0
+
+
 def main():
+    # In Pipes hängt die Ausgabe sonst vom Zeichensatz des Systems ab (unter Windows die Codepage, nicht UTF-8)
+    # und Zeichen wie → oder ≥ ließen den Aufruf abbrechen. Vor allen Meldungen, auch den frühen Fehlern.
+    for s in (sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8")
     if sys.version_info < (3, 11):
         print(f"FEHLER: LLM-Wikitila braucht Python ≥ 3.11 (gefunden {sys.version.split()[0]}: {sys.executable}).",
               file=sys.stderr)
@@ -1342,7 +2214,12 @@ def main():
     ap.add_argument("--version", action="version", version=f"LLM-Wikitila {__version__}")
     ap.add_argument("--root", default=os.environ.get("WIKITILA_ROOT", "."))
     sp = ap.add_subparsers(dest="cmd", required=True)
-    sp.add_parser("build"); sp.add_parser("embed"); sp.add_parser("status"); sp.add_parser("manifest"); sp.add_parser("check")
+    for name in ("build", "status", "manifest", "check"):   # --json: auf stdout nur das Objekt, Hinweise und Warnungen auf stderr
+        sp.add_parser(name).add_argument("--json", action="store_true")
+    sp.add_parser("embed")
+    i = sp.add_parser("init"); i.add_argument("--json", action="store_true")
+    d = sp.add_parser("doctor"); d.add_argument("--json", action="store_true"); d.add_argument("--deep", action="store_true")
+    d.add_argument("--fix", action="store_true"); d.add_argument("--lint", action="store_true")
     s = sp.add_parser("search"); s.add_argument("query"); s.add_argument("-k", type=positive_int, default=5); s.add_argument("--json", action="store_true")
     cv = sp.add_parser("coverage"); cv.add_argument("query"); cv.add_argument("--json", action="store_true")
     l = sp.add_parser("lint"); l.add_argument("path", nargs="?"); l.add_argument("--all", action="store_true"); l.add_argument("--json", action="store_true")
@@ -1350,25 +2227,27 @@ def main():
     a = ap.parse_args()
     root = Path(a.root).resolve()
     try:
+        if a.cmd == "init":
+            root.mkdir(parents=True, exist_ok=True)   # nur das Einrichten legt den Ziel-Ordner an
         if not root.is_dir():
             raise WikitilaError(f"Ordner nicht gefunden: {root} (--root bzw. WIKITILA_ROOT prüfen)")
-        cfg = load_cfg(root)
-        cmds = {"build": lambda: cmd_build(root, cfg), "embed": lambda: cmd_embed(root, cfg),
-                "status": lambda: cmd_status(root, cfg), "manifest": lambda: cmd_manifest(root, cfg, a),
-                "check": lambda: cmd_check(root, cfg, a), "search": lambda: cmd_search(root, cfg, a),
-                "coverage": lambda: cmd_coverage(root, cfg, a), "eval": lambda: cmd_eval(root, cfg, a),
-                "lint": lambda: cmd_lint(root, cfg, a)}
-        rc = cmds[a.cmd]()
-        if a.cmd == "lint" and rc:  # einziger Befehl mit Exit 1 bei Verstößen (CI-/Agenten-Gating)
+        if a.cmd == "init":
+            rc = cmd_init(root, a)
+        else:
+            cfg = load_cfg(root)
+            cmds = {"build": lambda: cmd_build(root, cfg, a), "embed": lambda: cmd_embed(root, cfg),
+                    "status": lambda: cmd_status(root, cfg, a), "manifest": lambda: cmd_manifest(root, cfg, a),
+                    "check": lambda: cmd_check(root, cfg, a), "search": lambda: cmd_search(root, cfg, a),
+                    "coverage": lambda: cmd_coverage(root, cfg, a), "eval": lambda: cmd_eval(root, cfg, a),
+                    "lint": lambda: cmd_lint(root, cfg, a), "doctor": lambda: cmd_doctor(root, cfg, a)}
+            rc = cmds[a.cmd]()
+        if rc and a.cmd in ("lint", "check", "doctor"):   # Prüfkriterium verletzt → Exit 1 (ADR-007)
             sys.exit(1)
     except WikitilaError as e:
         print(f"FEHLER: {e}", file=sys.stderr)
         sys.exit(2)
     except sqlite3.Error as e:
-        hint = (" — dieses SQLite hat kein FTS5; ein Python mit FTS5-fähigem SQLite nutzen" if "fts5" in str(e).lower()
-                else " — Index beschädigt? `.wikitila/` löschen und `build` erneut ausführen" if any(x in str(e).lower() for x in ("malformed", "not a database"))
-                else "")
-        print(f"FEHLER: SQLite: {e}{hint}", file=sys.stderr)
+        print(f"FEHLER: SQLite: {e}{sqlite_hint(str(e))}", file=sys.stderr)
         sys.exit(2)
     except KeyboardInterrupt:
         print("Abgebrochen.", file=sys.stderr)

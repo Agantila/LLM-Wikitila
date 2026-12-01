@@ -8,3 +8,10 @@
 | [ADR-004](ADR-004-symlink-policy.md) | Symlinks nur innerhalb des Ordners | angenommen | 2026-11-15 |
 | [ADR-005](ADR-005-coverage-note-signal.md) | Coverage-Note ist ein Signal, kein Antwort-Tor-Kriterium | angenommen | 2026-11-25 |
 | [ADR-006](ADR-006-indexformat-version.md) | Indexformat-Version erzwingt Vollneubau | angenommen | 2026-11-27 |
+| [ADR-007](ADR-007-check-exit-code-bei-drift.md) | `check` meldet Drift über Exit-Code und JSON | angenommen (2026-12-01) | 2026-11-30 |
+| [ADR-008](ADR-008-antwort-tor-opt-in.md) | Antwort-Tor-Regel als Opt-in, Schwellen nur mit Holdout | angenommen (2026-12-01) | 2026-11-30 |
+| [ADR-009](ADR-009-graph-backend-openai-kompatibel.md) | Graph-Extraktion mit wählbarem Backend (Ollama oder OpenAI-kompatibel) | angenommen (2026-12-01) | 2026-11-30 |
+| [ADR-010](ADR-010-graph-schnittstelle-posix-rationale.md) | Graph-Schnittstelle: POSIX-Pfade, `rationale`-Knoten, lesbarer Leser, Diagnose | angenommen (2026-12-01) | 2026-11-30 |
+| [ADR-011](ADR-011-ein-scope-versteckte-eintraege.md) | Ein Scope für Index und Graph: versteckte Einträge standardmäßig aus | angenommen (2026-12-01) | 2026-11-30 |
+| [ADR-012](ADR-012-unlesbares-bleibt-im-index.md) | Unlesbare Dateien bleiben im Index und werden gemeldet | angenommen (2026-12-01) | 2026-12-01 |
+| [ADR-013](ADR-013-office-dateitypen-im-scope.md) | Office-Standard-Dateitypen direkt im Such- und Graph-Scope | angenommen (2026-12-01) | 2026-12-01 |

@@ -17,3 +17,10 @@ Eine Zeile pro Eintrag. Format und Regeln: `AGENTS.md` Abschnitt 5.
 - [Indexformat: Hash reicht nicht](indexformat-hash-reicht-nicht.md) — Parser-Änderungen erreichen unveränderte Dateien nur über `INDEX_FORMAT` (ADR-006)
 - [Katalog-Feld answer war ungeprüft](katalog-answer-feld-war-ungeprueft.md) — Authority-Fälle mit abgelöster Fassung sind `widersprüchlich`, nicht `belegt`
 - [Chunk-Summe verschlechtert Ranking](chunk-summe-verschlechtert-ranking.md) — bester Chunk je Datei: MRR 0,764 statt 0,682; Abdeckungs-Bonus ebenfalls schlechter
+- [Windows: python3 ist Store-Stub](windows-python3-ist-store-stub.md) — Interpreter per echtem Aufruf wählen, nicht per `command -v`
+- [Graphify-Interna: concept, Verstecktes, Cache-Schlüssel](graphify-interna-concept-und-versteckte.md) — kein `file_type: concept`, alles Versteckte aus, Cache = Inhalt + Pfad
+- [Reasoning-Modelle liefern kein JSON](reasoning-modelle-liefern-kein-json.md) — Thinking abschalten, sonst leere Antworten
+- [Partner-Klon: lokale Fixes](partner-klon-lokale-fixes.md) — F5 bis F8 und F16 nur dort behoben, Commits `2a29e62`/`599f3eb` nicht gepusht
+- [Schwellen nur mit Holdout wählen](schwellen-nur-mit-holdout-waehlen.md) — Kalibrierung und Holdout trennen, Ziele je Vault
+- [PYTHONIOENCODING maskiert Kodierungstests](pythonioencoding-maskiert-kodierungstests.md) — Kodierungs-Gate nur mit `env -u PYTHONIOENCODING` echt
+- [Sub-Agents: Spuren mit Dateibesitz](sub-agenten-spuren-mit-dateibesitz.md) — getrennte Dateirechte, Worktrees, jeden Diff selbst lesen

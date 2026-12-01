@@ -1,0 +1,7 @@
+# Zeilenenden repo-weit festlegen: Textdateien bleiben LF, auch beim Auschecken unter Windows
+# (core.autocrlf). Sonst bricht bash an install.sh und wikitila („$'\r': command not found").
+* text=auto eol=lf
+*.png binary
+
+# Windows-Stapeldatei: CRLF auch auf anderen Systemen, Labels in .cmd brauchen CRLF
+*.cmd text eol=crlf

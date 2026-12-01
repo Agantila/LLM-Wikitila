@@ -20,7 +20,8 @@ Review all files in the repo, in particular:
 
 - `wikitila.py` (search core, build, status, manifest, check, eval, embed) and `wikitila_graph.py` (local Graphify extraction)
 - `validate_catalog.py` (measurement tool), `test_wikitila.py` (unit tests)
-- `install.sh`, `wikitila` (CLI wrapper), `config.example.toml`, `authority_register.example.json`, `golden_catalog.example.jsonl`
+- `install.sh`, `wikitila`, `wikitila.cmd` (CLI wrappers), `config.example.toml`, `authority_register.example.json`, `golden_catalog.example.jsonl`
+- `test_wikitila_graph.py` (stubs for graphify and chat), `tools/bench.py`, `pyproject.toml`
 - `diagrams/generate_diagram.py`, `skills/llm-wikitila/`, `docs/`, `README.md` / `README.en.md`, `docs/agentic-setup.de.md` / `agentic-setup.en.md`
 
 Out of scope: the target folder (customer vault) itself, Ollama/Graphify internals, and published graph artifacts.
@@ -35,7 +36,7 @@ These decisions are evidenced and **not** to be questioned as optimization poten
 - The authority register is owner-curated; only a human sets `authority_confirmed: true`.
 - `score` is an RRF rank value, not confidence. Four-status answer contract; "nicht_belegt" ≠ "does not exist".
 - Secret masking (`mask_secrets`, on by default); the index contains full text and stays local (`.wikitila/` in `.gitignore`).
-- Reference gates: 18/18 unit tests green; file recall R@10 1.00 (target ≥ 0.95); MRR 0.785 (target 0.80).
+- Reference values live in `pm/STATUS.md` (gates, measurements per vault) — do not take them from this prompt: fixed numbers here age, as "18/18 tests" and "MRR 0.785" did.
 
 ## 4. Review steps (methodology)
 
@@ -68,7 +69,20 @@ These decisions are evidenced and **not** to be questioned as optimization poten
 
 ### Phase E — Measurement claims
 
-- Are R@10 1.00 / MRR 0.785 / "~20 ms" / "p95 ~35 ms" reproducible or at least plausible with the tools in the repo? Name contradictions between documented numbers and actual `validate_catalog.py` output.
+- Are the measurements in `pm/STATUS.md` reproducible or at least plausible with the tools in this repo? Name contradictions between documentation numbers and actual `validate_catalog.py` output. Re-measure latencies on synthetic corpora with `tools/bench.py`. Run the demo corpus with `--gate --explain --sweep-gate` and `--split`.
+
+### Phase F — Platform, other installations, measurement discipline
+
+The three high findings of 2026-11-30 (regression in the first graph run, ineffective graph under Windows, silent drift) lay outside phases B to E. This phase catches them:
+
+- **Platform:** Are relative paths always POSIX (index, graph, tests)? Every file access with `encoding="utf-8"`? Does the suite run without a UTF-8 default (`env -u PYTHONIOENCODING PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 LC_ALL=C python3 -m unittest test_wikitila`)? Interpreter name under Windows (`python`, `py -3`; `python3` is the Store alias there)? Line endings (`.gitattributes`)? Temp folders cleaned up after connections are closed?
+- **Optional components and static check:** Is every component tested without its optional dependency (stubs)? `ruff check --isolated --select F .` without a finding — it catches undefined names that only a rare path has (0.4.0: `save_cached` in `_run_pool`, every first run failed).
+- **What the installation rebuilt itself:** Which scripts, adapters, configurations did the vault add (linter, refresh script, excerpts, backend adapter, local fixes in the tool clone)? Each is a gap of the product or its documentation; fixes in the clone are lost on upgrade.
+- **Signals:** Does every degraded state have an exit code, a JSON field or a warning? A finding that exists only in the text counts as not signalled. Exit codes uniform: 0 ok · 1 check criterion violated · 2 usage error · 130 interrupted.
+- **Measurement discipline:** Were thresholds and targets chosen on the same catalog they were measured on? Separate calibration and holdout (`validate_catalog.py --split`), targets per vault.
+- **Privacy of optional network paths:** Which paths send content (embedding, decision, graph backend)? Are they off by default and guarded by an explicit switch?
+- **Documentation-code drift:** Does the documentation carry fixed numbers or behavioural claims without a test? Every behavioural claim needs a test or a source that ages with the code.
+
 
 ## 5. Output format (binding)
 
@@ -83,7 +97,7 @@ Structured report in German or English (per agreement with the requester):
 ## 6. Binding behavior rules
 
 - **Read-only:** no changes to the repo, no commits/pushes, no installations outside a scratch folder; tests exclusively on synthetic corpora.
-- **Evidence required:** every finding with file and line; no finding without a repro or code quote. When unsure, say "not verified" instead of guessing.
+- **Evidence required:** every finding with file and line; no finding without a repro or code quote. When unsure, say "not verified" instead of guessing. Mark assumptions as such and state in the report what could not be checked (e.g. no Windows machine).
 - **No secret disclosure:** findings with real credentials are reported only as `[REDACTED]` plus location.
 - **Respect design decisions:** proposals contradicting section 3 only as explicitly labeled "design change proposals", never as "bugs".
 - **No evaluation on the real vault** (skews the catalog numbers); use synthetic corpora.
@@ -104,3 +118,4 @@ Structured report in German or English (per agreement with the requester):
 - Findings table fully evidenced; prioritization justified.
 - No regressions caused (tests stay green — expected for a read-only review).
 - Report saved as a Markdown file (suggestion: `review/report-<date>.md`), initially **local/private** — publishing in the repo only after owner approval.
+- Reports from other installations are neutralised for the repo (vault name, personal references, concrete paths); commit hashes and technical facts stay.
