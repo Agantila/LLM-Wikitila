@@ -1,4 +1,39 @@
 #!/usr/bin/env bash
 # LLM-Wikitila CLI — bequemer Aufruf des Hauptwerkzeugs
-# PYTHON=/pfad/zu/python3.11+ überschreibt den Interpreter (z. B. wenn `python3` zu alt ist oder kein sqlite3 hat).
-exec "${PYTHON:-python3}" "$(dirname "$0")/wikitila.py" "$@"
+#
+# Interpreter-Auswahl: PYTHON (Override, auch mit Argument: PYTHON="py -3") → python3 → python → "py -3".
+# Jeder Kandidat wird durch einen echten Aufruf geprüft (nur die Version >= 3.11, damit der Wrapper
+# schnell bleibt): Unter Windows 11 ist `python3` oft nur der Alias des Microsoft Store — er wird
+# gefunden, startet aber kein Python. Ein vorgegebenes PYTHON muss genügen; ein stiller Ersatz wäre ein
+# anderer Interpreter als der gemeinte.
+set -euo pipefail
+
+check='import sys; assert sys.version_info >= (3, 11)'
+if [ -n "${PYTHON:-}" ]; then
+    # Override: heißt der ganze Text eine ausführbare Datei (Pfad mit Leerzeichen), bleibt er ein Wort;
+    # sonst wird an Leerzeichen getrennt (z. B. "py -3").
+    if [ -x "$PYTHON" ]; then cand=("$PYTHON"); else read -r -a cand <<<"$PYTHON"; fi
+    if ! "${cand[@]}" -c "$check" >/dev/null 2>&1; then
+        echo "FEHLER: PYTHON=$PYTHON ist kein Python >= 3.11. Anderen Interpreter setzen oder PYTHON nicht vorgeben — dann werden python3, python und \"py -3\" geprüft." >&2
+        exit 1
+    fi
+else
+    cand=()
+    for c in python3 python "py -3"; do
+        read -r -a cand <<<"$c"
+        if "${cand[@]}" -c "$check" >/dev/null 2>&1; then
+            break
+        fi
+        cand=()
+    done
+    if [ "${#cand[@]}" -eq 0 ]; then
+        {
+            echo "FEHLER: kein Python >= 3.11 gefunden (geprüft: python3, python, py -3)."
+            echo "Windows: 'python3' ist dort oft nur der Alias des Microsoft Store und startet kein Python."
+            echo "  Python von python.org installieren und 'python' oder 'py -3' verwenden, oder Python über uv bereitstellen (uv python install)."
+            echo "  Interpreter vorgeben: PYTHON=/pfad/zu/python3.11+ ./wikitila …  (auch PYTHON=\"py -3\")"
+        } >&2
+        exit 1
+    fi
+fi
+exec "${cand[@]}" "$(dirname "$0")/wikitila.py" "$@"

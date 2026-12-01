@@ -44,6 +44,8 @@ Jede Antwort trägt `answer_status` (`belegt` · `widersprüchlich` · `belegt_g
 Für Menschen: [docs/installation.de.md](docs/installation.de.md) — Voraussetzungen, Schritt für Schritt, Fehlerbehebung.
 Für KI-Agenten: [docs/agentic-setup.de.md](docs/agentic-setup.de.md) — Installation, Nutzung, Antwortvertrag und Pflege-Regeln für Agenten (Englisch: [docs/agentic-setup.en.md](docs/agentic-setup.en.md)).
 
+**Plattform-Hinweis:** Die Befehle in diesem README zeigen die Linux-/macOS-Notation (`python3`, `/pfad/…`). Unter Windows heißt der Interpreter `python` oder `py -3` und Pfade lauten `C:/…`; `./install.sh` und `./wikitila` (Git Bash) wählen den Interpreter selbst. Details: Abschnitt [Windows](docs/installation.de.md#windows) in der Installationsanleitung.
+
 ## Was mitgeliefert wird
 
 ```
@@ -51,8 +53,9 @@ LLM-Wikitila/
 ├── wikitila.py                # Hauptwerkzeug: build · search · coverage · status · manifest · check · lint · eval · embed
 ├── wikitila_graph.py          # optional: lokale Graphify-Extraktion (Ollama, ohne Thinking)
 ├── validate_catalog.py        # Validierung gegen einen Fragenkatalog (3 Messebenen)
-├── test_wikitila.py           # 49 Unit-Tests (synthetischer Korpus, ohne Netz/Ollama)
-├── install.sh                 # Installer für einen Ziel-Ordner
+├── test_wikitila.py           # Unit-Tests (synthetischer Korpus, ohne Netz/Ollama)
+├── install.sh                 # Installer für einen Ziel-Ordner (wählt den Interpreter selbst)
+├── requirements-optional.txt  # optionale Abhängigkeiten des Wissensgraphen (gepinnt)
 ├── config.example.toml        # Beispielkonfiguration (→ wikitila.toml)
 ├── authority_register.example.json  # Vorlage für das Authority-Register
 ├── golden_catalog.example.jsonl     # Vorlage für den Fragenkatalog
@@ -61,7 +64,7 @@ LLM-Wikitila/
 ├── CHANGELOG.md               # Versionshistorie
 ├── examples/demo-corpus/      # Synthetischer Mini-Ordner zum Beispielkatalog (CI-Validierung)
 ├── pm/                        # Projektmanagement: Status, Backlog, Roadmap, Pläne, ADRs, Memory, Sitzungen
-├── .github/                   # CI (Tests + Demo-Validierung), Dependabot, Issue-/PR-Vorlagen
+├── .github/                   # CI (Tests, statische Prüfung, Demo-Validierung), Dependabot (Actions, pip), Issue-/PR-Vorlagen
 ├── skills/llm-wikitila/       # Skill für KI-Agenten (mit Referenz)
 ├── diagrams/                  # Stack-Kompositions-Diagramm (PNG + editierbares .excalidraw)
 ├── review/                    # Review-Metaprompt (DE + EN) und Review-Berichte
@@ -81,7 +84,7 @@ Quelle: [diagrams/stack-komposition.excalidraw](diagrams/stack-komposition.excal
 | Python | **≥ 3.11** (Standardbibliothek reicht für die Suche) | ja |
 | SQLite mit FTS5 | in Python ≥ 3.11 enthalten | ja |
 | Ollama + `maternion/ling-3.0-tiny:8b` | nur für den Wissensgraphen | optional |
-| Graphify-Paket (`pip install graphifyy==0.4.16 networkx==3.6.1`) | nur für den Wissensgraphen | optional |
+| Graphify-Paket (`python3 -m pip install -r requirements-optional.txt`, gepinnt: `graphifyy==0.4.16`, `networkx==3.6.1`) | nur für den Wissensgraphen | optional |
 | `embeddinggemma:latest` (Ollama) + `numpy` | nur für optionales Embedding | optional |
 
 Kein Docker, kein Vector-Store-Dienst, keine Cloud. Der Suchindex liegt als eine SQLite-Datei im Ziel-Ordner (`.wikitila/index.db`).

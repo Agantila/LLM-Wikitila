@@ -4,13 +4,14 @@
 Nur Standardbibliothek (numpy nur, wenn das optionale Embedding an ist).
 Eine SQLite-Datei: FTS5 (BM25), Link-Graph, Entitäten aus Graphify, optionale Vektoren.
 
-  wikitila.py build   [--root DIR]           Index aufbauen oder aktualisieren (inkrementell)
+  wikitila.py build   [--root DIR] [--json]  Index aufbauen oder aktualisieren (inkrementell)
   wikitila.py search  "Frage" [-k 5] [--json]
   wikitila.py coverage "Frage" [--json]      Coverage-Note (Antwortabdeckung, ohne Ranking)
   wikitila.py eval    golden.jsonl [--variants]   Messung gegen ein Golden Set
   wikitila.py lint    [datei | --all] [--json]   Schreibseite prüfen (Frontmatter-Konvention)
   wikitila.py embed                          optional: Vektoren mit einem Ollama-Modell
-  wikitila.py status | manifest | check       Indexzustand, Source-Manifest, Index-/Quellstand-Abgleich
+  wikitila.py status | manifest [--json] | check  Indexzustand, Source-Manifest, Index-/Quellstand-Abgleich
+                                                (--json: auf stdout nur das JSON-Objekt, Warnungen auf stderr)
 
 Konfiguration: <root>/wikitila.toml (siehe config.example.toml).
 """
@@ -246,11 +247,22 @@ def inside_root(root: Path, rel: str) -> bool:
         return False
 
 
-def walk(root: Path, cfg: dict):
-    """Dateien im Scope (include_ext, nicht ignoriert, nicht außerhalb des Ordners verlinkt)."""
+def _on_walk_error(root: Path, unreadable: list | None):
+    """onerror für os.walk (ADR-012): ein nicht lesbarer Ordner wird gemeldet, nicht übersprungen —
+    POSIX-relativ mit trailing `/` (der Root selbst als `./`). Ohne Liste nur weiterlaufen, nie raise."""
+    def err(e: OSError):
+        if unreadable is not None and e.filename:
+            rel = os.path.relpath(e.filename, root).replace(os.sep, "/")
+            unreadable.append("./" if rel == "." else rel + "/")
+    return err
+
+
+def walk(root: Path, cfg: dict, unreadable: list | None = None):
+    """Dateien im Scope (include_ext, nicht ignoriert, nicht außerhalb des Ordners verlinkt).
+    unreadable: erhält die Ordner, die os.walk nicht öffnen konnte."""
     pats = load_ignore(root, cfg)
     exts = tuple(cfg["corpus"]["include_ext"])
-    for r, dirs, files in os.walk(root):
+    for r, dirs, files in os.walk(root, onerror=_on_walk_error(root, unreadable)):
         rr = os.path.relpath(r, root).replace(os.sep, "/")
         rr = "" if rr == "." else rr
         dirs[:] = [d for d in dirs if not d.startswith(".git") and d != "node_modules"
@@ -261,15 +273,26 @@ def walk(root: Path, cfg: dict):
                 yield rel
 
 
-def read_source(root: Path, rel: str) -> str | None:
-    """Liest eine Quelldatei; None bei Lesefehler oder über MAX_FILE_BYTES (vor dem Lesen geprüft)."""
+def read_source(root: Path, rel: str) -> tuple[str | None, str | None]:
+    """Liest eine Quelldatei: (text, None) oder (None, Grund) mit Grund „zu_gross“ (Scope-Ausschluss,
+    vor dem Lesen geprüft) oder „unlesbar“ (ADR-012: letzter Indexstand bleibt)."""
     p = root / rel
     try:
         if p.stat().st_size > MAX_FILE_BYTES:
-            return None
-        return p.read_text(encoding="utf-8", errors="ignore")
+            return None, "zu_gross"
+        return p.read_text(encoding="utf-8", errors="ignore"), None
     except OSError:
-        return None
+        return None, "unlesbar"
+
+
+def retained(known: dict, seen: set, unreadable: list[str]) -> set:
+    """Dateien, die nach dem Build im Index sind: gelesene plus behaltene (ADR-012). Eine unlesbare
+    Datei und alles unter einem unlesbaren Ordner (Eintrag mit trailing `/`) behält den letzten
+    Indexstand; nur sicher fehlende Dateien fehlen."""
+    if "./" in unreadable:   # der Root selbst ist nicht lesbar: dann liegt alles Bekannte darunter
+        return seen | set(known)
+    files, dirs = set(unreadable), tuple(u for u in unreadable if u.endswith("/"))
+    return seen | {p for p in known if p in files or p.startswith(dirs)}
 
 
 # ---------- Dokumente ----------
@@ -359,6 +382,16 @@ def index_format(c) -> str | None:
     return row[0] if row else None
 
 
+def unreadable_entries(c) -> list[str]:
+    """meta.unreadable: die beim letzten Build nicht lesbaren Einträge (ADR-012); leer, wenn nichts gesetzt ist."""
+    row = c.execute("select v from meta where k='unreadable'").fetchone()
+    try:
+        v = json.loads(row[0]) if row else []
+    except ValueError:
+        v = []
+    return v if isinstance(v, list) else []
+
+
 def chunk_ids(c, path: str) -> list[int]:
     return [cid for (cid,) in c.execute("select cid from chunks where path=? order by cid", (path,))]
 
@@ -380,15 +413,64 @@ def in_rows(c, sql: str, ids: list, extra: tuple = ()):
         yield from c.execute(sql.format(q=",".join("?" * len(part))), (*part, *extra))
 
 
+# ---------- Graph (graphify-out/graph.json): die Leseseite von build und status ----------
+def src_norm(s) -> str:
+    """Pfad aus dem Graph in Vergleichsform: Backslash → `/` (wie wikitila_graph.src_norm). Alte Caches und
+    Windows schreiben `ordner\\a.md`, der Index führt `ordner/a.md` — ohne Normalisierung kam nichts zusammen."""
+    return str(s or "").replace("\\", "/")
+
+
+def _is_entity(n: dict) -> bool:
+    """Entitäts-Knoten im Graph: neu `file_type: rationale` mit `entity_type`, alt `file_type: concept` (ADR-010).
+    Graphifys eigene rationale-Knoten aus dem AST tragen kein entity_type und zählen nicht."""
+    return n.get("file_type") == "concept" or bool(n.get("entity_type"))
+
+
+def _read_graph(root: Path, cfg: dict) -> tuple[dict | None, str | None]:
+    """Liest graph.json für build und status: (Graph, None); (None, None) ohne Datei oder bei use_graphify=false;
+    (None, Meldung) wenn unlesbar — an beiden Stellen derselbe Text, damit status sagt, was build gemeint hat."""
+    gfile = root / cfg["graph"]["graphify_json"]
+    if not cfg["graph"]["use_graphify"] or not gfile.exists():
+        return None, None
+    try:
+        g = json.loads(gfile.read_text(encoding="utf-8"))
+        if not isinstance(g, dict) or not isinstance(g.get("nodes"), list) \
+                or not isinstance(g.get("links", g.get("edges", [])), list):
+            raise ValueError("kein Graph: erwartet ein Objekt mit Listen nodes und links/edges")
+    except (OSError, ValueError) as e:   # UnicodeDecodeError ist eine ValueError
+        return None, f"{gfile} unlesbar ({str(e)[:80]}) — Index ohne Entitäten gebaut"
+    return g, None
+
+
+def _graph_parts(g: dict) -> tuple[dict, list]:
+    """Knoten nach `id` und die Kanten (graphify schreibt `links`, der Extraktions-Cache `edges`). Knoten brauchen
+    eine hashbare ID, Kanten zwei skalare Enden (Text oder Zahl): eine kaputte Datei darf keinen Traceback geben."""
+    skalar = lambda x: isinstance(x, (str, int, float))
+    edges = g.get("links", g.get("edges", []))
+    return ({n["id"]: n for n in g["nodes"] if isinstance(n, dict) and skalar(n.get("id"))},
+            [e for e in edges if isinstance(e, dict) and skalar(e.get("source")) and skalar(e.get("target"))])
+
+
+def _doc_entity(na: dict | None, nb: dict | None) -> tuple[dict, dict] | None:
+    """Enden einer Kante als (Dokument, Entität), sonst None. Graphify speichert ungerichtet, die Richtung kann
+    vertauscht sein; ohne Dokument (zwei Entitäten) gibt es keine Zuordnung."""
+    if not na or not nb or na is nb:
+        return None
+    if na.get("file_type") != "document" and nb.get("file_type") == "document":
+        na, nb = nb, na
+    return (na, nb) if na.get("file_type") == "document" and _is_entity(nb) else None
+
+
 # ---------- build ----------
-def cmd_build(root: Path, cfg: dict):
+def cmd_build(root: Path, cfg: dict, a=None):
     t0 = time.time()
     c = connect(root, cfg)
     known = {p: s for p, s in c.execute("select path, sha from files")}
     fmt = index_format(c)
+    full_rebuild = bool(known) and fmt != INDEX_FORMAT   # ein erster Build verwirft nichts und ist keiner
     if fmt != INDEX_FORMAT:
         # ADR-006: Hash-Vergleich allein erkennt keine geänderte Verarbeitung — alles neu aufbauen.
-        if known:
+        if full_rebuild:
             had_emb = c.execute("select count(*) from emb").fetchone()[0] > 0
             print(f"Indexformat {fmt or 'alt'} → {INDEX_FORMAT}: Vollneubau"
                   + (" (Vektoren danach mit `embed` neu erzeugen)" if had_emb else ""), file=sys.stderr)
@@ -397,10 +479,13 @@ def cmd_build(root: Path, cfg: dict):
         known = {}
     cap, mn = cfg["index"]["max_chunk_chars"], cfg["index"]["min_chunk_chars"]
     seen, changed, texts = set(), 0, {}
-    for rel in walk(root, cfg):
-        raw = read_source(root, rel)
+    unreadable = []   # Ordner (von walk) und Dateien, die nicht gelesen werden konnten
+    for rel in walk(root, cfg, unreadable):
+        raw, why = read_source(root, rel)
         if raw is None:
-            continue
+            if why == "unlesbar":
+                unreadable.append(rel)
+            continue   # zu groß: Scope-Ausschluss wie bisher
         seen.add(rel)
         texts[rel] = raw
         sha = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()
@@ -424,17 +509,19 @@ def cmd_build(root: Path, cfg: dict):
             c.execute("insert into chunks(cid, path) values (?,?)", (cur.lastrowid, rel))
         c.execute("insert or replace into files values (?,?,?,?,?,?)",
                   (rel, sha, base, fm.get("status", ""), fm.get("superseded_by", ""), desc))
-    gone = [p for p in known if p not in seen]
+    unreadable = sorted(set(unreadable))
+    present = retained(known, seen, unreadable)   # Dateien im Index nach dem Build, auch die behaltenen
+    gone = sorted(p for p in known if p not in present)
     for p in gone:
         delete_doc(c, p); c.execute("delete from files where path=?", (p,))
     # Link-Graph: deterministisch aus Dateinamen, Wikilinks, Markdown-Links und ADR-Nummern
     c.execute("delete from links")
     if cfg["graph"]["use_links"]:
         base = defaultdict(list)
-        for p in seen:
+        for p in present:
             base[os.path.basename(p)].append(p)
         adr = {}
-        for p in seen:
+        for p in present:
             m = re.search(r"ADR-0?(\d+)", os.path.basename(p))
             if m and "/ADR/" in p:
                 adr[int(m.group(1))] = p
@@ -459,32 +546,23 @@ def cmd_build(root: Path, cfg: dict):
             for x in tg:
                 edges.add((p, x)); edges.add((x, p))
         c.executemany("insert into links values (?,?)", list(edges))
-    # Entitäten aus Graphify (doc -> concept)
+    # Entitäten aus Graphify (Dokument → Entität), gelesen wie in status: alt (Backslash, concept) und neu
     c.execute("delete from ent")
-    gfile = root / cfg["graph"]["graphify_json"]
     nent = 0
-    g = None
-    if cfg["graph"]["use_graphify"] and gfile.exists():
-        try:
-            g = json.loads(gfile.read_text(encoding="utf-8"))
-            if not isinstance(g, dict):
-                raise ValueError("kein JSON-Objekt")
-        except (OSError, ValueError) as e:
-            print(f"Warnung: {gfile} unlesbar ({str(e)[:80]}) — Index ohne Entitäten gebaut", file=sys.stderr)
-            g = None
+    g, gerr = _read_graph(root, cfg)
+    if gerr:
+        print(f"Warnung: {gerr}", file=sys.stderr)
     if g is not None:
-        nodes = {n["id"]: n for n in g.get("nodes", []) if isinstance(n, dict) and "id" in n}
+        nodes, edges = _graph_parts(g)
         pairs = defaultdict(set)
-        for e in g.get("links", g.get("edges", [])):
-            if not isinstance(e, dict):
+        for e in edges:
+            pair = _doc_entity(nodes.get(e.get("source")), nodes.get(e.get("target")))
+            if not pair:
                 continue
-            a, b = nodes.get(e.get("source")), nodes.get(e.get("target"))
-            if not a or not b:
-                continue
-            if a.get("file_type") == "concept" and b.get("file_type") == "document":
-                a, b = b, a  # Graphify speichert ungerichtet, die Richtung kann vertauscht sein
-            if a.get("file_type") == "document" and b.get("file_type") == "concept" and a.get("source_file") in seen:
-                pairs[b["id"]].add((a["source_file"], b.get("label", "")))
+            doc, ent = pair
+            src = src_norm(doc.get("source_file"))   # Backslash-Pfad aus altem Cache oder Windows: dasselbe Dokument
+            if src in present:
+                pairs[ent["id"]].add((src, ent.get("label", "")))
         mx = cfg["graph"]["entity_max_docs"]
         for eid, ds in pairs.items():
             if 2 <= len(ds) <= mx:
@@ -493,12 +571,28 @@ def cmd_build(root: Path, cfg: dict):
     c.execute("insert or replace into meta values ('built', ?)", (time.strftime("%Y-%m-%dT%H:%M:%S"),))
     c.execute("insert or replace into meta values ('format', ?)", (INDEX_FORMAT,))
     c.execute("insert or replace into meta values ('version', ?)", (__version__,))
+    # ADR-012: die nicht lesbaren Einträge überleben den Build, search/status melden sie, bis ein Build sie lesen kann.
+    # Nach einem formatbedingten Vollneubau gibt es keinen letzten Stand: sie fehlen dann im Index.
+    c.execute("delete from meta where k='unreadable'")
+    if unreadable and not full_rebuild:
+        c.execute("insert into meta values ('unreadable', ?)", (json.dumps(unreadable),))
     c.commit()
+    n_files = c.execute("select count(*) from files").fetchone()[0]
     n_chunks = c.execute("select count(*) from t").fetchone()[0]
     n_links = c.execute("select count(*) from links").fetchone()[0] // 2
-    print(f"Index: {len(seen)} Dateien ({changed} neu/geändert, {len(gone)} entfernt), {n_chunks} Abschnitte, "
-          f"{n_links} Link-Kanten, {nent} Entitäts-Zuordnungen, {time.time()-t0:.1f}s")
     c.close()
+    if unreadable:
+        folge = "fehlen nach dem Vollneubau im Index" if full_rebuild else "letzter Indexstand bleibt im Index"
+        print(f"Warnung: {len(unreadable)} Einträge nicht lesbar (gesperrt, Cloud-Platzhalter, fehlende Rechte?) — "
+              f"{folge}: {', '.join(unreadable[:5])}" + (", …" if len(unreadable) > 5 else ""), file=sys.stderr)
+    if getattr(a, "json", False):
+        print(json.dumps({"format": INDEX_FORMAT, "version": __version__, "full_rebuild": full_rebuild,
+                          "files": n_files, "changed": changed, "removed": gone, "unreadable": unreadable,
+                          "chunks": n_chunks, "link_edges": n_links, "entity_assignments": nent,
+                          "seconds": round(time.time() - t0, 1)}, ensure_ascii=False, indent=1))
+        return
+    print(f"Index: {n_files} Dateien ({changed} neu/geändert, {len(gone)} entfernt), {n_chunks} Abschnitte, "
+          f"{n_links} Link-Kanten, {nent} Entitäts-Zuordnungen, {time.time()-t0:.1f}s")
 
 
 # ---------- Suche ----------
@@ -661,12 +755,24 @@ def coverage_grade(c, cfg, q: str) -> dict:
             "uncovered_hint": {t: hint.get(t, "") for t in uncovered}}
 
 
+def _successor_in(s: str, paths: list[str]) -> bool:
+    """Steht die Nachfolgerin (Wert von superseded_by) unter den Treffern (F14)? Das Register nennt den Pfad,
+    Frontmatter meist nur den Dateinamen (Demo-Korpus: `superseded_by: preise_aktuell.md` bei
+    `doku/preise_aktuell.md`): Ein nackter Name passt auf den Dateinamen, ein Pfad auf den Pfad."""
+    s = src_norm(s)
+    return s in paths if "/" in s else any(os.path.basename(p) == s for p in paths)
+
+
 def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decision=None) -> dict:
     r = cfg["rank"]
     dense = cfg["embedding"]["enabled"] if dense is None else dense
     decision = cfg["decision"]["enabled"] if decision is None else decision
     lists, why = [], defaultdict(list)
     reg = cfg.get("_authority") or {}
+    unr = unreadable_entries(c)
+    if unr:   # ein Teil des Index ist von unbekannter Frische — vor den Register-Hinweisen, weil es jede Antwort betrifft
+        why["_warn"].append(f"{len(unr)} Datei(en)/Ordner beim letzten Build nicht lesbar — letzter Indexstand "
+                            "(wikitila.py status für Details)")
     why["_warn"].extend(reg.get("warnings", []))
     auth_events: list[str] = []   # für den Trace: welche Register-Regeln gezogen haben
     fq = fts_query(q, r["stem_prefix"])
@@ -824,6 +930,12 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
                     "authority": mk(rm.get("authority")) if rm.get("authority") else None,
                     "verified_at": rm.get("verified_at"),
                     "stale": stale, "unverified": unverified})
+    # Auflösung sichtbar machen (F14): `widersprüchlich` heißt „eine abgelöste Quelle ist im Ergebnis“, nicht
+    # „unerklärter Widerspruch“. Aufgelöst ist sie nur, wenn jede abgelöste Datei ihre Nachfolgerin ebenfalls
+    # unter den Treffern hat — das ist ein Zusatzfeld, die Antwortstatus-Logik bleibt unverändert.
+    sup = [(h["path"], h["superseded_by"]) for h in out if h.get("superseded_by")]
+    hit_paths = [h["path"] for h in out]
+    resolved = bool(sup) and all(_successor_in(s, hit_paths) for _, s in sup)
     # --- Antwort-Tor (modellfrei): vier Antwortstatus + Signale ---
     toks = tokens(q)
     matched = set()
@@ -861,7 +973,9 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
             "answer_status": answer_status, "unmatched_terms": unmatched,
             "top1_missing_terms": top1_missing, "term_coverage": cov["term_coverage"],
             "uncovered": cov["uncovered"], "uncovered_hint": cov["uncovered_hint"],
-            "trace": trace, "bm25_top": bm25_top}
+            "trace": trace, "bm25_top": bm25_top,
+            "superseded_in_results": [p for p, _ in sup],   # in Trefferreihenfolge
+            "resolved_by_authority": resolved}
 
 
 def require_index(root, cfg) -> sqlite3.Connection:
@@ -874,8 +988,15 @@ def require_index(root, cfg) -> sqlite3.Connection:
     return c
 
 
+def require_query(q: str) -> None:
+    """Eine Frage ohne Suchbegriff ist ein Bedienfehler (Exit 2), kein Antwortstatus (ADR-003)."""
+    if not tokens(q):
+        raise WikitilaError("Frage enthält keinen Suchbegriff (leer oder nur Stoppwörter)")
+
+
 def cmd_search(root, cfg, a):
     with contextlib.closing(require_index(root, cfg)) as c:
+        require_query(a.query)
         t0 = time.time()
         res = search(c, cfg, a.query, a.k)
     dt = (time.time() - t0) * 1000
@@ -893,6 +1014,10 @@ def cmd_search(root, cfg, a):
             flags.append("Gültigkeit nicht bestätigt")
         flag = f"  [{' | '.join(flags)}]" if flags else ""
         print(f"{i}. {h['path']}{flag}\n   {h['title']} > {h['heading']}\n   {h['snippet']}\n   ({', '.join(h['why'])})")
+    paths = [h["path"] for h in res["results"]]   # Auflösung je abgelöster Datei (F14), höchstens drei Zeilen
+    for h in [h for h in res["results"] if h.get("superseded_by")][:3]:
+        aufgeloest = "Nachfolgerin im Ergebnis" if _successor_in(h["superseded_by"], paths) else "Nachfolgerin nicht im Ergebnis"
+        print(f"Auflösung: {h['path']} → {h['superseded_by']} ({aufgeloest})")
     for w in res["warnings"] + ([res["note"]] if res["note"] else []):
         print("Hinweis:", w)
     if res.get("uncovered"):
@@ -905,6 +1030,7 @@ def cmd_search(root, cfg, a):
 def cmd_coverage(root, cfg, a):
     """Pre-Flight: wie gut deckt der Index die Frage ab (ohne Ranking). Analog zu `check_answerable`."""
     with contextlib.closing(require_index(root, cfg)) as c:
+        require_query(a.query)
         t0 = time.time()
         cov = coverage_grade(c, cfg, a.query)
     dt = (time.time() - t0) * 1000
@@ -954,8 +1080,9 @@ def _embed(c, cfg, np):
 
 
 # ---------- Messung ----------
-def load_jsonl(path: str, required: dict) -> list[dict]:
-    """Liest ein Golden Set/einen Katalog (JSON Lines). required: {schlüssel: typ}. Fehler mit Zeilennummer."""
+def jsonl_cases(path: str, required: dict) -> list[tuple[int, dict]]:
+    """Liest ein Golden Set/einen Katalog (JSON Lines) als (Zeilennummer, Fall). required: {schlüssel: typ}.
+    Fehler mit Zeilennummer; leerer Inhalt und `//`-Kommentare übersprungen."""
     p = Path(path)
     if not p.is_file():
         raise WikitilaError(f"Datei nicht gefunden: {path}")
@@ -977,10 +1104,23 @@ def load_jsonl(path: str, required: dict) -> list[dict]:
             if not isinstance(g.get(key), typ):
                 raise WikitilaError(f"{path}:{i}: Feld '{key}' fehlt oder hat den falschen Typ "
                                     f"(erwartet {typ.__name__})")
-        out.append(g)
+        out.append((i, g))
     if not out:
         raise WikitilaError(f"{path} enthält keine Fälle.")
     return out
+
+
+def load_jsonl(path: str, required: dict) -> list[dict]:
+    """Fälle eines Golden Sets/eines Katalogs ohne Zeilennummern (siehe jsonl_cases)."""
+    return [g for _, g in jsonl_cases(path, required)]
+
+
+def require_case_terms(cases: list[tuple[int, dict]], path: str) -> None:
+    """Ein Fall ohne Suchbegriff wäre `nicht_belegt` mit Exit 0 — ein Bedienfehler als Antwortstatus.
+    Meldet Datei, Zeile und die erste betroffte Frage."""
+    ln, g = next(((ln, g) for ln, g in cases if not tokens(g["q"])), (0, None))
+    if g is not None:
+        raise WikitilaError(f"{path}:{ln}: Fall ({g['q'][:40]!r}) enthält keinen Suchbegriff (leer oder nur Stoppwörter)")
 
 
 def pct(values: list[float], p: float) -> float:
@@ -990,15 +1130,17 @@ def pct(values: list[float], p: float) -> float:
 
 
 def cmd_eval(root, cfg, a):
-    alle = load_jsonl(a.golden, {"q": str, "expect": list})
+    cases = jsonl_cases(a.golden, {"q": str, "expect": list})
     with contextlib.closing(require_index(root, cfg)) as c:
-        _eval(c, cfg, a, alle)
+        _eval(c, cfg, a, cases)
 
 
-def _eval(c, cfg, a, alle):
+def _eval(c, cfg, a, cases):
+    alle = [g for _, g in cases]
     gold = [g for g in alle if g["expect"]]   # Negativfälle (expect leer) misst validate_catalog.py, nicht eval
     if not gold:
         raise WikitilaError(f"Golden Set {a.golden} enthält keine Fälle mit erwarteter Datei (expect).")
+    require_case_terms(cases, a.golden)   # erst nach der `expect`-Prüfung: ganz ohne messbare Fälle ist der grundlegendere Fehler
     skipped = len(alle) - len(gold)
     variants = {"BM25": dict(graph=False, dense=False, filename=False, decision=False),
                 "BM25 + Dateiname": dict(graph=False, dense=False, filename=True, decision=False),
@@ -1031,28 +1173,42 @@ def _eval(c, cfg, a, alle):
                     print("   verfehlt:", g["q"][:90])
 
 
-def cmd_status(root, cfg):
-    c = connect(root, cfg, create=False)
-    q = lambda s: c.execute(s).fetchone()[0]
-    built = c.execute("select v from meta where k='built'").fetchone()
-    print(f"Dateien {q('select count(*) from files')}, Abschnitte {q('select count(*) from t')}, "
-          f"Link-Kanten {q('select count(*) from links')//2}, Entitäts-Zuordnungen {q('select count(*) from ent')}, "
-          f"Vektoren {q('select count(*) from emb')}, Stand {built[0] if built else '-'}")
+def cmd_status(root, cfg, a=None):
+    with contextlib.closing(connect(root, cfg, create=False)) as c:
+        q = lambda s: c.execute(s).fetchone()[0]
+        built = c.execute("select v from meta where k='built'").fetchone()
+        built = built[0] if built else None
+        fmt = index_format(c)
+        g_hints, g_nums = graph_hints(c, cfg, root)   # nach den Index-Hinweisen: derselbe Bestand, dieselbe Sicht
+        hints = list(cfg["_authority"].get("warnings", [])) + index_hints(c, cfg) + g_hints
+        if getattr(a, "json", False):
+            # JSON-Regel: auf stdout nur das Objekt; Register-Warnungen und Index-Hinweise stehen in `hints`
+            print(json.dumps({"version": __version__, "index_format": fmt, "format_current": fmt == INDEX_FORMAT,
+                              "built": built, "files": q("select count(*) from files"), "chunks": q("select count(*) from t"),
+                              "link_edges": q("select count(*) from links") // 2,
+                              "entity_assignments": q("select count(*) from ent"), "vectors": q("select count(*) from emb"),
+                              "hints": hints, "graph": g_nums}, ensure_ascii=False, indent=1))
+            return
+        print(f"Dateien {q('select count(*) from files')}, Abschnitte {q('select count(*) from t')}, "
+              f"Link-Kanten {q('select count(*) from links')//2}, Entitäts-Zuordnungen {q('select count(*) from ent')}, "
+              f"Vektoren {q('select count(*) from emb')}, Stand {built or '-'}")
     print("Embedding:", "an" if cfg["embedding"]["enabled"] else "aus", "| Decision-Modell:",
           cfg["decision"]["model"] if cfg["decision"]["enabled"] else "aus")
-    for w in cfg["_authority"].get("warnings", []):
+    for w in hints:
         print("Hinweis:", w)
-    for w in index_hints(c, cfg):
-        print("Hinweis:", w)
-    c.close()
 
 
 def index_hints(c, cfg) -> list[str]:
-    """Hinweise zum Indexzustand: veraltetes Format, Register-Pfade ohne Datei im Index."""
+    """Hinweise zum Indexzustand: veraltetes Format, beim letzten Build nicht Lesbares,
+    Register-Pfade ohne Datei im Index."""
     out = []
     fmt = index_format(c)
     if fmt != INDEX_FORMAT:
         out.append(f"Indexformat {fmt or 'alt'} ist veraltet (aktuell {INDEX_FORMAT}) — `build` baut ihn vollständig neu")
+    unr = unreadable_entries(c)
+    if unr:
+        out.append("Beim letzten Build nicht lesbar (letzter Indexstand): " + ", ".join(unr[:5])
+                   + (", …" if len(unr) > 5 else ""))
     reg = cfg.get("_authority") or {}
     paths = {p for (p,) in c.execute("select path from files")}
     regp = set(reg.get("meta", {})) | set(reg.get("superseded_by", {}))
@@ -1062,6 +1218,57 @@ def index_hints(c, cfg) -> list[str]:
     if len(missing) > 10:
         out.append(f"… und {len(missing) - 10} weitere Register-Pfade nicht im Index")
     return out
+
+
+def graph_hints(c, cfg, root: Path) -> tuple[list[str], dict]:
+    """Diagnose des Graphen gegen den Index (ADR-010): was `build` aus graph.json zuordnen konnte — und wo
+    der Graph nichts beiträgt. Unter Windows waren es 55 statt 3.808 Zuordnungen, und nichts hat es gemeldet.
+
+    Rückgabe (Hinweise, Zahlen). Die Zahlen stehen in `status --json` unter `graph`:
+    present, documents (Dokument-Knoten), entity_edges (Dokument–Entität-Kanten, gleich gezählt wie in build),
+    resolved_entity_edges (davon mit indexierter Datei), only_index (indexierte Dateien ohne Dokument-Knoten),
+    only_graph (Dokument-Knoten ohne Index-Datei). Ohne graph.json alles 0 und kein Hinweis. Ist die Datei
+    unlesbar, ein Hinweis (derselbe wie in build) und die Zahlen null: „0“ wäre eine Aussage, die niemand prüfte.
+    Beispiele sind Pfade wie die Register-Hinweise — unmaskiert, sonst machte die 40-Zeichen-Regel sie unlesbar.
+    """
+    zero = {"present": False, "documents": 0, "entity_edges": 0, "resolved_entity_edges": 0,
+            "only_index": 0, "only_graph": 0}
+    g, err = _read_graph(root, cfg)
+    if g is None:
+        if err:
+            return [err], {**zero, "present": True, **{k: None for k in zero if k != "present"}}
+        return [], zero
+    paths = {p for (p,) in c.execute("select path from files")}
+    nodes, edges = _graph_parts(g)
+    docs = {i: src_norm(n.get("source_file")) for i, n in nodes.items() if n.get("file_type") == "document"}
+    nums = {**zero, "present": True, "documents": len(docs)}
+    lost = set()   # Dokument-Knoten mit Entitäts-Kanten, deren Pfad zu keiner indexierten Datei passt
+    for e in edges:
+        pair = _doc_entity(nodes.get(e.get("source")), nodes.get(e.get("target")))
+        if not pair:
+            continue
+        nums["entity_edges"] += 1
+        if docs[pair[0]["id"]] in paths:
+            nums["resolved_entity_edges"] += 1
+        else:
+            lost.add(pair[0]["id"])
+    only_index = sorted(paths - set(docs.values()))
+    only_graph = sorted(p for p in docs.values() if p not in paths)
+    nums["only_index"], nums["only_graph"] = len(only_index), len(only_graph)
+    out = []
+    if lost:
+        bsp = sorted(docs[i] or str(nodes[i].get("label") or i) for i in lost)[:3]
+        out.append(f"Graph: {len(lost)} Dokument-Knoten mit Entitäts-Kanten passen zu keiner indexierten Datei "
+                   f"(Pfadformat oder Scope?) — Beispiel: {', '.join(bsp)}")
+    if docs and (only_index or only_graph):
+        teile = []
+        if only_index:
+            teile.append(f"{len(only_index)} indexierte Dateien ohne Dokument-Knoten im Graph (noch nicht extrahiert?)")
+        if only_graph:
+            teile.append(f"{len(only_graph)} Dokument-Knoten ohne Index-Datei (gelöscht, ignoriert oder versteckt?)")
+        bsp = (only_index[:2] + only_graph[:2])[:3]   # beide Seiten zeigen, solange der Platz reicht
+        out.append(f"Graph und Index weichen ab: {', '.join(teile)} — Beispiele: {', '.join(bsp)}")
+    return out, nums
 
 
 def cmd_manifest(root: Path, cfg: dict, a):
@@ -1082,8 +1289,9 @@ def cmd_manifest(root: Path, cfg: dict, a):
     indexed_ext = Counter(Path(p).suffix.lower() or "(none)" for p in indexed)
     excl_type = Counter()
     excl_ignore = Counter()
+    locked_dirs = []   # nicht lesbare Ordner (eigener os.walk hier, derselbe onerror wie walk())
     oversized = unreadable = outside = 0
-    for r, dirs, files in os.walk(root):
+    for r, dirs, files in os.walk(root, onerror=_on_walk_error(root, locked_dirs)):
         rr = os.path.relpath(r, root).replace(os.sep, "/")
         rr = "" if rr == "." else rr
         dirs[:] = [d for d in dirs if not d.startswith(".git") and d != "node_modules"
@@ -1105,6 +1313,7 @@ def cmd_manifest(root: Path, cfg: dict, a):
                         oversized += 1
                 except OSError:
                     unreadable += 1
+    unreadable += len(locked_dirs)
     total_disk = sum(disk.values())
     manifest = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -1128,6 +1337,9 @@ def cmd_manifest(root: Path, cfg: dict, a):
     mf = db.parent / "source_manifest.json"
     mf.parent.mkdir(parents=True, exist_ok=True)
     mf.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+    if getattr(a, "json", False):
+        print(json.dumps(manifest, ensure_ascii=False, indent=1))   # dasselbe Objekt wie die Datei, statt des Textes
+        return
     print(f"Source-Manifest: {total_disk} Dateien auf Disk, {len(indexed)} indexiert "
           f"({', '.join(exts)}), {sum(excl_type.values())} nach Typ ausgeschlossen, "
           f"{sum(excl_ignore.values())} ignoriert, {oversized} zu groß übersprungen, "
@@ -1140,7 +1352,8 @@ def cmd_manifest(root: Path, cfg: dict, a):
 def cmd_check(root: Path, cfg: dict, a) -> bool:
     """Index-/Quellstand-Abgleich (P0-5): meldet Drift zwischen Index und Disk, ohne zu bauen.
 
-    Rückgabe: True bei Drift (neu/geändert/entfernt), False wenn Index aktuell ist.
+    Rückgabe: True bei Drift (neu/geändert/entfernt oder nicht lesbar — ADR-012: Für Unlesbares
+    stimmt der Index nicht nachweislich mit dem Quellstand überein), False wenn Index aktuell ist.
     """
     db = root / cfg["index"]["db"]
     known = {}
@@ -1152,14 +1365,19 @@ def cmd_check(root: Path, cfg: dict, a) -> bool:
     if not db.exists():
         print(f"  Kein Index unter {db}.")
     seen = {}
-    for rel in walk(root, cfg):
-        raw = read_source(root, rel)
+    unreadable = []
+    for rel in walk(root, cfg, unreadable):
+        raw, why = read_source(root, rel)
         if raw is None:
+            if why == "unlesbar":
+                unreadable.append(rel)
             continue
         seen[rel] = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()
+    unreadable = sorted(set(unreadable))
     new_changed = [p for p, s in seen.items() if known.get(p) != s]
-    removed = [p for p in known if p not in seen]
-    drift = bool(new_changed or removed or fmt_alt)
+    present = retained(known, set(seen), unreadable)   # wie build: Unlesbares gilt nicht als entfernt
+    removed = sorted(p for p in known if p not in present)
+    drift = bool(new_changed or removed or fmt_alt or unreadable)
     if fmt_alt:
         print(f"  Indexformat veraltet (aktuell {INDEX_FORMAT}) — `build` baut den Index vollständig neu.")
     print(f"Quellstand: {len(seen)} Dateien im Scope, Index: {len(known)} Dateien, "
@@ -1170,6 +1388,10 @@ def cmd_check(root: Path, cfg: dict, a) -> bool:
             print(f"    neu/geändert: {p}")
         for p in removed[:8]:
             print(f"    entfernt: {p}")
+        if unreadable:
+            print(f"  Nicht lesbar: {len(unreadable)} (gesperrt, Cloud-Platzhalter, Rechte?)")
+            for p in unreadable[:8]:
+                print(f"    nicht lesbar: {p}")
     else:
         print("  OK — Index stimmt mit dem Quellstand überein (kein Drift).")
     return drift
@@ -1253,15 +1475,18 @@ def cmd_lint(root: Path, cfg: dict, a) -> bool:
 
     if a.all:
         ergebnisse, ok, ausgenommen = [], 0, 0
-        for rel in walk(root, cfg):
+        unlesbar = []   # nicht lesbare Dateien und Ordner: übersprungen, aber gezählt (ADR-012)
+        for rel in walk(root, cfg, unlesbar):
             if not rel.lower().endswith(LINT_EXT):
                 continue  # .txt u. a.: kein Frontmatter-Format, nicht Teil der Schreib-Konvention
             if lint_excluded(rel, pats) or (cutoff is not None and os.path.getmtime(root / rel) < cutoff):
                 ausgenommen += 1
                 continue
-            raw = read_source(root, rel)
+            raw, why = read_source(root, rel)
             if raw is None:
-                continue
+                if why == "unlesbar":
+                    unlesbar.append(rel)
+                continue   # zu groß: wie bisher übersprungen, ein Scope-Ausschluss
             e = pruefe(rel, raw)
             if e["errors"] or e["notes"]:
                 ergebnisse.append(e)
@@ -1269,13 +1494,15 @@ def cmd_lint(root: Path, cfg: dict, a) -> bool:
                 ok += 1
         ver = [e for e in ergebnisse if e["errors"]]
         hin = [e for e in ergebnisse if not e["errors"]]
+        n_unlesbar = len(set(unlesbar))
         if a.json:
             print(json.dumps({"checked": ok + len(ergebnisse), "ok": ok, "notes": len(hin),
-                              "violations": len(ver), "excluded": ausgenommen,
+                              "violations": len(ver), "excluded": ausgenommen, "unreadable": n_unlesbar,
                               "files": ergebnisse}, ensure_ascii=False, indent=1))
         else:
             print(f"Lint: {ok + len(ergebnisse)} geprüft, {ok} konform, {len(hin)} mit Hinweisen, "
-                  f"{len(ver)} mit Verstößen, {ausgenommen} ausgenommen")
+                  f"{len(ver)} mit Verstößen, {ausgenommen} ausgenommen"
+                  + (f", {n_unlesbar} nicht lesbar" if n_unlesbar else ""))
             for e in ergebnisse:
                 tag = "VERSTOSS" if e["errors"] else "HINWEIS"
                 erstes = e["errors"][0] if e["errors"] else e["notes"][0]
@@ -1300,8 +1527,10 @@ def cmd_lint(root: Path, cfg: dict, a) -> bool:
         else:
             print(f"AUSGENOMMEN — {rel} fällt nicht unter die Schreib-Konvention ([lint] exclude bzw. kein .md)")
         return False
-    raw = read_source(root, rel)
+    raw, why = read_source(root, rel)
     if raw is None:
+        if why == "unlesbar":   # getrennt von „zu groß“: ein Lese-Fehler ist ein Zustand (Sperre, Platzhalter), keine Eigenschaft
+            raise WikitilaError(f"Datei nicht lesbar (gesperrt, Cloud-Platzhalter, fehlende Rechte?): {rel}")
         raise WikitilaError(f"Datei unlesbar oder zu gross: {rel}")
     e = pruefe(rel, raw)
     if a.json:
@@ -1329,7 +1558,25 @@ def positive_int(v: str) -> int:
     return n
 
 
+def sqlite_hint(msg: str) -> str:
+    """Zusatz zur SQLite-Fehlermeldung in main(): sagt, was zu tun ist. Der Index wartet 30 s auf die Sperre
+    (connect); kommt sie trotzdem, läuft meist noch ein anderer build."""
+    m = msg.lower()
+    if "locked" in m or "busy" in m:
+        return " — ein anderer build läuft noch (30 s gewartet). Später erneut ausführen."
+    if "fts5" in m:
+        return " — dieses SQLite hat kein FTS5; ein Python mit FTS5-fähigem SQLite nutzen"
+    if any(x in m for x in ("malformed", "not a database")):
+        return " — Index beschädigt? `.wikitila/` löschen und `build` erneut ausführen"
+    return ""
+
+
 def main():
+    # In Pipes hängt die Ausgabe sonst vom Zeichensatz des Systems ab (unter Windows die Codepage, nicht UTF-8)
+    # und Zeichen wie → oder ≥ ließen den Aufruf abbrechen. Vor allen Meldungen, auch den frühen Fehlern.
+    for s in (sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8")
     if sys.version_info < (3, 11):
         print(f"FEHLER: LLM-Wikitila braucht Python ≥ 3.11 (gefunden {sys.version.split()[0]}: {sys.executable}).",
               file=sys.stderr)
@@ -1342,7 +1589,9 @@ def main():
     ap.add_argument("--version", action="version", version=f"LLM-Wikitila {__version__}")
     ap.add_argument("--root", default=os.environ.get("WIKITILA_ROOT", "."))
     sp = ap.add_subparsers(dest="cmd", required=True)
-    sp.add_parser("build"); sp.add_parser("embed"); sp.add_parser("status"); sp.add_parser("manifest"); sp.add_parser("check")
+    for name in ("build", "status", "manifest"):   # --json: auf stdout nur das Objekt, Hinweise und Warnungen auf stderr
+        sp.add_parser(name).add_argument("--json", action="store_true")
+    sp.add_parser("embed"); sp.add_parser("check")
     s = sp.add_parser("search"); s.add_argument("query"); s.add_argument("-k", type=positive_int, default=5); s.add_argument("--json", action="store_true")
     cv = sp.add_parser("coverage"); cv.add_argument("query"); cv.add_argument("--json", action="store_true")
     l = sp.add_parser("lint"); l.add_argument("path", nargs="?"); l.add_argument("--all", action="store_true"); l.add_argument("--json", action="store_true")
@@ -1353,8 +1602,8 @@ def main():
         if not root.is_dir():
             raise WikitilaError(f"Ordner nicht gefunden: {root} (--root bzw. WIKITILA_ROOT prüfen)")
         cfg = load_cfg(root)
-        cmds = {"build": lambda: cmd_build(root, cfg), "embed": lambda: cmd_embed(root, cfg),
-                "status": lambda: cmd_status(root, cfg), "manifest": lambda: cmd_manifest(root, cfg, a),
+        cmds = {"build": lambda: cmd_build(root, cfg, a), "embed": lambda: cmd_embed(root, cfg),
+                "status": lambda: cmd_status(root, cfg, a), "manifest": lambda: cmd_manifest(root, cfg, a),
                 "check": lambda: cmd_check(root, cfg, a), "search": lambda: cmd_search(root, cfg, a),
                 "coverage": lambda: cmd_coverage(root, cfg, a), "eval": lambda: cmd_eval(root, cfg, a),
                 "lint": lambda: cmd_lint(root, cfg, a)}
@@ -1365,10 +1614,7 @@ def main():
         print(f"FEHLER: {e}", file=sys.stderr)
         sys.exit(2)
     except sqlite3.Error as e:
-        hint = (" — dieses SQLite hat kein FTS5; ein Python mit FTS5-fähigem SQLite nutzen" if "fts5" in str(e).lower()
-                else " — Index beschädigt? `.wikitila/` löschen und `build` erneut ausführen" if any(x in str(e).lower() for x in ("malformed", "not a database"))
-                else "")
-        print(f"FEHLER: SQLite: {e}{hint}", file=sys.stderr)
+        print(f"FEHLER: SQLite: {e}{sqlite_hint(str(e))}", file=sys.stderr)
         sys.exit(2)
     except KeyboardInterrupt:
         print("Abgebrochen.", file=sys.stderr)

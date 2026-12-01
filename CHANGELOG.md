@@ -4,6 +4,38 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [Unreleased]
 
+Produktionshärtung nach dem Review aus einer Partnerinstallation. Plan: [pm/plans/2026-11-30-partnerreview.md](pm/plans/2026-11-30-partnerreview.md), Review: [review/report-2026-11-30-partnervault.md](review/report-2026-11-30-partnervault.md). Kein erzwungener Vollneubau: `INDEX_FORMAT` ist unverändert.
+
+### Behoben
+- **Erster Graph-Lauf scheitert nicht mehr.** Seit 0.4.0 brach jeder erste `wikitila_graph.py run` ab (`save_cached` war nur in `cmd_run` importiert), endete mit Exit 0 und nannte die Ursache nur im Log. Scheitern Dokumente, endet `run` jetzt mit Exit 1 und nennt die erste Ursache auf der Konsole. (B-034)
+- **Der Graph trägt unter Windows zur Suche bei.** `source_file` wird immer POSIX-relativ geschrieben und vom Index beim Lesen normalisiert; bisher standen dort Backslash-Pfade, zu denen keine indexierte Datei passte (55 statt 3.808 Zuordnungen). Entitäts-Knoten tragen `file_type: rationale` statt `concept`, einen Typ, den Graphify 0.4.16 nicht kennt. Der Index liest alte Caches weiterhin. (B-035, ADR-010)
+- **Ein Lesefehler entfernt kein Dokument mehr aus dem Index.** Dateien und Ordner, die während `build` nicht lesbar sind (gesperrt, Cloud-Platzhalter offline, fehlende Rechte), behalten ihren letzten Indexstand; bisher galten sie als „entfernt“. `build` warnt, `status` zeigt einen Hinweis, `check` zählt sie als Drift, `search` warnt bei unbekannter Frische. (B-045, ADR-012)
+- **Eine Frage ohne Suchbegriff ist ein Bedienfehler** (Exit 2) statt `nicht_belegt` mit Exit 0, in `search`, `coverage`, `eval` und im Katalog. (B-048)
+- **Gesperrter Index** bekommt eine eigene Meldung („ein anderer build läuft noch (30 s gewartet)“). (B-048)
+- `status` stürzt bei einer kaputten `graph.json` (Kante ohne verwertbare Enden) nicht mehr mit Traceback ab.
+- Statische Funde behoben: unbenutzte Importe und Variablen in `validate_catalog.py`, `wikitila_graph.py` und `diagrams/generate_diagram.py`. (B-046)
+
+### Geändert
+- **Unlesbares gilt in `check` als Drift** (Rückgabe `True`). Der Exit-Code von `check` bleibt in diesem Release 0.
+- **`install.sh` und der Wrapper `wikitila` wählen den Interpreter selbst:** `PYTHON` → `python3` → `python` → `py -3`, jeder Kandidat durch einen echten Aufruf geprüft. Unter Windows 11 ist `python3` oft nur der Alias des Microsoft Store. Ein vorgegebenes `PYTHON`, das den Anforderungen nicht genügt, bricht ab, statt still zu wechseln. `install.sh` nennt den gewählten Interpreter. (B-030)
+- `wikitila_graph.py`: Bedien- und Umgebungsfehler enden mit Exit 2, Abbruch mit 130 (zuvor Exit 1, von gescheiterten Dokumenten nicht zu unterscheiden). `--root` wirkt auch hinter dem Unterbefehl.
+- Der Graph extrahiert `.md`/`.txt` mit, die Graphify als `paper` einstuft (Paper-Signale wie `abstract` oder `doi:`).
+- Zeilenenden repo-weit LF (`.gitattributes`), auch beim Auschecken unter Windows. (B-029)
+- Die Textzeile von `build` zählt die Dateien im Index, einschließlich der behaltenen, nicht die gelesenen.
+
+### Hinzugefügt
+- **JSON-Ausgaben:** `build --json`, `status --json`, `manifest --json`; `lint --all --json` mit `unreadable`. Mit `--json` steht auf stdout nur das Objekt, Hinweise und Warnungen weiter auf stderr. Ein Vertragstest hält die Schlüsselmengen. (B-048)
+- **Graph-Diagnose:** `status` meldet Dokument-Knoten mit Entitäts-Kanten, die zu keiner indexierten Datei passen, und die Abweichung zwischen Graph und Index; `status --json` trägt die Zahlen unter `graph`. `wikitila_graph.py build` zählt erkannte Dokumente, Cache-Treffer und angelegte Knoten. (B-032)
+- **`wikitila_graph.py migrate-cache`:** berichtet alte Caches (Backslash-Pfade, `concept`-Knoten) und schreibt sie mit `--write` atomar um. (B-035)
+- **Auflösung sichtbar machen:** `search` liefert `superseded_in_results` und `resolved_by_authority`; im Text steht je Ablösung eine Zeile `Auflösung: alt → neu`. Die Bedeutung von `widersprüchlich` ist unverändert. (B-038)
+- **Ausgabe immer UTF-8:** Die CLI stellt stdout und stderr auf UTF-8. Unter Windows hing die Ausgabe in Pipes sonst von der Codepage des Systems ab. (B-029)
+- **Graph-Tests mit Stubs** in `test_wikitila_graph.py`, ohne Graphify, Ollama und Netz, von der Gate-Datei `test_wikitila.py` geladen. (ADR-010)
+- **Dauertests für den Betrieb:** Absturz mitten im Build, parallele Builds, Index im Altformat. (B-051)
+- **`tools/bench.py`:** Perf-Messung auf synthetischen Korpora (100 · 1.000 · 10.000 Dateien) für die Release-Checkliste. (B-051)
+- **Statische Prüfung in der CI** (ruff, Pyflakes-Regeln, gepinnt): Sie meldet undefinierte Namen und hätte die Regression aus 0.4.0 gefangen. Die CI läuft zusätzlich auf `windows-latest`, der Installer-Rauchtest prüft den Store-Stub-Fall. `requirements-optional.txt` pinnt die optionalen Abhängigkeiten, Dependabot deckt auch pip ab. (B-046, B-028)
+- Doku: Betriebsszenarien (Ein-Index-Betrieb mit Bedarfs-Brücke, gleichzeitige Schreiber, Cloud-Laufwerke), unlesbare Dateien, maschinenlesbare Ausgaben, Windows in der Installation, `migrate-cache` und der Umfang von `mask_secrets`. Verfestigte Testzahlen sind durch Verweise auf CI und Status ersetzt. `AGENTS.md` nennt die statische Prüfung und das Kodierungs-Gate, hält die Konventionen für Pfade, Encoding, Tests, Exit-Codes, Stubs, Unlesbares und Commits ohne Co-Autor-Zeile fest und beschreibt die Arbeit mit Sub-Agents.
+- Doku: Review-Bericht 2026-11-30 aus einer Partnerinstallation (neutralisiert), Produktionsplan und die ADRs 007 bis 012.
+
 ## [0.4.1] — 2026-11-27
 
 Ranking-Regression behoben (B-010), Plan: [pm/plans/2026-11-27-b010-ranking.md](pm/plans/2026-11-27-b010-ranking.md).

@@ -17,7 +17,7 @@ LLM-Wikitila is a **local, evidence-oriented hybrid**: deterministic full-text s
 | **Authority register** | Canonical source, supersession, validity | `authority_register.json` (owner-curated) |
 | **Answer gate** | Four answer statuses + abstention signals | model-free, deterministic |
 | **Source manifest** | Coverage report | `manifest` → `.wikitila/source_manifest.json` |
-| **Index/source consistency** | Detect drift | `check` (new/changed/removed) |
+| **Index/source consistency** | Detect drift | `check` (new/changed/removed, unreadable) |
 | **Write side** | Frontmatter convention for new files | `lint` (required fields from `[lint]` in wikitila.toml, two tiers violation/note, same reading view as the index) |
 | **Knowledge graph** (optional) | Navigation, cross-references, lint candidates | Graphify + small local model, no thinking |
 
@@ -41,6 +41,21 @@ wikitila.py search "question"
    Output: file, heading, original passages, flags, answer_status
 ```
 
+## Robustness
+
+- **Unreadable entries stay in the index (ADR-012).** If reading a file or folder fails during `build` (locked, cloud placeholder offline, missing permissions), the entry keeps its last index state instead of disappearing; `removed` exists only for files that are certainly missing. The state is reported, not guessed: `build` warns on stderr, `status` shows a hint, `check` counts it as drift, `search` warns, and machine-readable it sits in the key `unreadable`.
+- **Operator errors are not an answer status.** A question without search terms (empty or stop words only) exits with 2 instead of a seemingly valid `nicht_belegt` (ADR-003). A locked index ("another build is still running") gets its own message.
+- These changes do not raise the index format: an upgrade costs only the incremental build (ADR-006).
+
+## Graph interface
+
+`wikitila_graph.py` writes `graphify-out/graph.json`; `wikitila.py build` reads the document-entity edges from it. The interface between the two is the relative path:
+
+- **`source_file` is always POSIX-relative** (forward slash, relative to the folder), on every operating system — under Windows the paths used to carry backslashes and matched no indexed file. The index still reads old caches; `wikitila_graph.py migrate-cache` reports them and rewrites them with `--write`.
+- **Entity nodes carry `file_type: rationale`** instead of `concept`, a type Graphify does not know. The index recognizes entities in both forms; old caches remain readable.
+- **Diagnosis:** `status` reports document nodes with entity edges but no indexed file (path format or scope?) and the divergence between graph and index; `--json` carries them under `graph` (`present`, `documents`, `entity_edges`, `resolved_entity_edges`, `only_index`, `only_graph`).
+- **Limit:** the cache key contains the platform's own path form. After a change of operating system, `run` extracts again.
+
 ## Design decisions (with measurement evidence)
 
 1. **No vector-store service.** 26,000 sections as vectors are 80 MB; brute force takes 25 ms. An embedding only helped in an early measurement with large sections (up to +0.18 MRR); the final pipeline reached R@10 1.00 without it. If ever needed: vectors as a table in the same SQLite file (optional, off).
@@ -55,8 +70,8 @@ wikitila.py search "question"
 | Status | Meaning |
 |---|---|
 | `belegt` | File, heading, and quoted original passage present |
-| `widersprüchlich` | Multiple values found; resolution visible (`überholt durch`, `kanonisch`) |
+| `widersprüchlich` | Multiple values found; resolution visible (`überholt durch`, `kanonisch`). A superseded source in the results is visible and is flagged via `superseded_in_results`/`resolved_by_authority` |
 | `belegt_gueltigkeit_unbestaetigt` | Evidence present, factual validity open (`proposed`, unconfirmed) |
 | `nicht_belegt` | No reliable answer in the repository |
 
-Signals for the agent: `unmatched_terms` (term missing from the whole corpus), `top1_missing_terms` (term missing from the top-1 result), `term_coverage`/`uncovered` (coverage grade: which term has no co-located evidence in the same chunk — analogous to Auto Ontology's `check_answerable`), `bm25_top` (raw relevance value), and `trace` (resolved register rules and the answer gate's reason). Near-topic questions ("safe zones for Pinterest") cannot be rejected lexically without semantics — the agent decides the abstention based on these signals; the coverage grade makes it verifiable. Check coverage without ranking first with `wikitila.py coverage "question"`.
+Signals for the agent: `unmatched_terms` (term missing from the whole corpus), `top1_missing_terms` (term missing from the top-1 result), `term_coverage`/`uncovered` (coverage grade: which term has no co-located evidence in the same chunk — analogous to Auto Ontology's `check_answerable`), `bm25_top` (raw relevance value), `trace` (resolved register rules and the answer gate's reason), and `superseded_in_results`/`resolved_by_authority` (is a superseded file in the results, and does every one of them also have its successor in the results — then `widersprüchlich` is a visibly resolved supersession, not an unexplained contradiction). Near-topic questions ("safe zones for Pinterest") cannot be rejected lexically without semantics — the agent decides the abstention based on these signals; the coverage grade makes it verifiable. Check coverage without ranking first with `wikitila.py coverage "question"`.

@@ -8,9 +8,13 @@ Aufruf (mit dem Python, in dem graphify installiert ist, hier /usr/bin/python3):
   wikitila_graph.py [--root DIR] bench --models a,b,c [--n 8]     Modelle vergleichen
   wikitila_graph.py run   --model M [--workers 3] [--limit N]   Extraktion, fortsetzbar
   wikitila_graph.py build [--no-ast]                 Graph, Cluster, Bericht, Manifest
+  wikitila_graph.py migrate-cache [--write]          alte Caches umschreiben (nur Standardbibliothek)
 
 Der Cache liegt im Graphify-Cache (graphify-out/cache), Schlüssel ist der Hash
-des Dateiinhalts ohne Frontmatter. Ein zweiter Lauf überspringt unveränderte Dateien.
+des Dateiinhalts ohne Frontmatter plus relativer Pfad (in der Pfadform des
+Betriebssystems). Ein zweiter Lauf überspringt unveränderte Dateien.
+`run` endet mit Exit 1, wenn Dokumente scheiterten; die erste Ursache steht dann in der FERTIG-Zeile.
+Bedien- und Umgebungsfehler enden mit Exit 2, Abbruch mit 130 (dieselbe Regel wie wikitila.py).
 """
 from __future__ import annotations
 
@@ -68,6 +72,17 @@ def docid(rel: str) -> str:
     return "doc_" + slug(rel)[:60] + "_" + hashlib.sha1(rel.encode("utf-8")).hexdigest()[:8]
 
 
+def rel_posix(p: Path, root: Path | None = None) -> str:
+    """Pfad relativ zum Ordner, immer mit `/`: so vergleicht der Index source_file.
+    str(relative_to) liefert unter Windows Backslash, und keine Entität wurde zugeordnet."""
+    return p.relative_to(root or ROOT).as_posix()
+
+
+def src_norm(s) -> str:
+    """Pfad aus fremder Quelle (alter Cache) in Vergleichsform: Backslash → `/`."""
+    return str(s or "").replace("\\", "/")
+
+
 def read_doc(path: Path) -> tuple[str, str]:
     t = path.read_text(encoding="utf-8", errors="ignore").removeprefix("\ufeff")
     if t.startswith("---"):
@@ -109,7 +124,10 @@ def to_graphify(rel: str, title: str, res: dict) -> dict:
             continue
         eid = "ent_" + slug(name)
         by_name[name.lower()] = eid
-        nodes.append({"id": eid, "label": name, "file_type": "concept", "source_file": rel,
+        # Graphify 0.4.16 kennt nur code, document, paper, image, rationale als file_type
+        # (graphify/validate.py); `concept` löste bei jedem Build eine Extraction warning aus.
+        # Entität bleibt der Knoten am gesetzten entity_type, daran erkennt ihn der Index.
+        nodes.append({"id": eid, "label": name, "file_type": "rationale", "source_file": rel,
                       "source_location": None, "entity_type": e.get("type", "concept")})
         edges.append({"source": did, "target": eid, "relation": "references", "confidence": "EXTRACTED",
                       "confidence_score": 1.0, "source_file": rel, "source_location": None, "weight": 1.0})
@@ -134,7 +152,7 @@ def detect_docs() -> dict:
 
 
 def sample_docs(n: int) -> list[Path]:
-    det = json.loads(Path(os.environ.get("WIKITILA_DETECT", "")).read_text()) if os.environ.get("WIKITILA_DETECT") else detect_docs()
+    det = json.loads(Path(os.environ.get("WIKITILA_DETECT", "")).read_text(encoding="utf-8")) if os.environ.get("WIKITILA_DETECT") else detect_docs()
     docs = [Path(f) for f in det["files"]["document"] if str(f).endswith(".md")]
     docs.sort(key=lambda p: slug(str(p)))
     step = max(1, len(docs) // max(n, 1))
@@ -156,8 +174,8 @@ def cmd_bench(a):
             try:
                 res, d = chat(m, f"Titel: {title}\n\n{body}")
                 dt = time.time() - t0
-                g = to_graphify(str(p.relative_to(ROOT)), title, res)
-                rows.append({"doc": str(p.relative_to(ROOT)), "s": round(dt, 1), "in": d.get("prompt_eval_count"),
+                g = to_graphify(rel_posix(p), title, res)
+                rows.append({"doc": rel_posix(p), "s": round(dt, 1), "in": d.get("prompt_eval_count"),
                              "out": d.get("eval_count"), "ents": len(res["entities"]), "rels": len(res["relations"]),
                              "kept_rels": sum(1 for e in g["edges"] if e["relation"] != "references"), "res": res})
                 tot_t += dt
@@ -169,14 +187,13 @@ def cmd_bench(a):
                   f"in {sum(r['in'] or 0 for r in ok)//len(ok)} out {sum(r['out'] or 0 for r in ok)//len(ok)} tok  "
                   f"Entitäten {sum(r['ents'] for r in ok)/len(ok):4.1f}  Relationen {sum(r['kept_rels'] for r in ok)/len(ok):4.1f}")
         out[m] = rows
-    Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def cmd_run(a):
-    from graphify.cache import load_cached, save_cached
+    from graphify.cache import load_cached
     det = detect_docs()
-    docs = [Path(f) if Path(f).is_absolute() else ROOT / f for f in det["files"]["document"]]
-    docs = [p for p in docs if p.suffix in (".md", ".txt")]
+    docs = [p for p in document_paths(det) if p.suffix in (".md", ".txt")]
     todo = [p for p in docs if load_cached(p, ROOT) is None]
     if a.limit:
         todo = todo[: a.limit]
@@ -185,24 +202,28 @@ def cmd_run(a):
     (ROOT / "graphify-out").mkdir(exist_ok=True)
     log = open(ROOT / "graphify-out" / "wikitila_run.log", "a", encoding="utf-8")
     try:
-        _run_pool(a, todo, log, t0)
+        return _run_pool(a, todo, log, t0)
     finally:
         log.close()
 
 
 def _run_pool(a, todo, log, t0):
+    """Extraktion im Thread-Pool, liefert (done, fail); bei fail > 0 endet main() mit Exit 1."""
+    from graphify.cache import save_cached  # Regression 0.4.0: der Import saß nur in cmd_run, jeder Erstlauf scheiterte an NameError
     done = fail = 0
+    first = None  # erste Ursache gehört auf die Konsole, nicht nur ins Log
 
     def work(p: Path):
+        rel = rel_posix(p)
         title, body = read_doc(p)
         if len(body.strip()) < 60:
-            return p, {"nodes": [{"id": docid(str(p.relative_to(ROOT))), "label": title, "file_type": "document",
-                                  "source_file": str(p.relative_to(ROOT)), "source_location": None}], "edges": [], "hyperedges": []}, None
+            return p, {"nodes": [{"id": docid(rel), "label": title, "file_type": "document",
+                                  "source_file": rel, "source_location": None}], "edges": [], "hyperedges": []}, None
         last: Exception = RuntimeError("keine Antwort")
         for _ in range(2):
             try:
                 res, d = chat(a.model, f"Titel: {title}\n\n{body}")
-                return p, to_graphify(str(p.relative_to(ROOT)), title, res), d
+                return p, to_graphify(rel, title, res), d
             except Exception as e:
                 last = e
         raise last
@@ -217,17 +238,70 @@ def _run_pool(a, todo, log, t0):
                 done += 1
             except Exception as e:
                 fail += 1
+                first = first or " ".join(str(e).split())[:160] or type(e).__name__
                 log.write(f"FAIL {p}: {str(e)[:200]}\n"); log.flush()
             if (done + fail) % 25 == 0:
                 el = time.time() - t0
                 rate = (done + fail) / el
                 print(f"{done+fail}/{len(todo)}  fail {fail}  {rate:.2f} Dok/s  Rest ~{(len(todo)-done-fail)/max(rate,1e-6)/60:.0f} min", flush=True)
     print(f"FERTIG {done} ok, {fail} fehlgeschlagen, {(time.time()-t0)/60:.1f} min"
-          + (" — Details in graphify-out/wikitila_run.log" if fail else ""), flush=True)
+          + (f" — erste Ursache: {first} — Details in graphify-out/wikitila_run.log" if fail else ""), flush=True)
+    return done, fail
+
+
+def _abs(f) -> Path:
+    return Path(f) if Path(f).is_absolute() else ROOT / f
+
+
+def paper_markdown(det: dict) -> set[Path]:
+    """.md/.txt aus der paper-Menge von Graphify: ab drei Paper-Signalen (abstract, doi:, [1] …) gilt
+    eine Textdatei als paper. Der Graph las bisher nur `document` und verlor diese Dateien."""
+    return {_abs(f) for f in det.get("files", {}).get("paper", []) if Path(f).suffix.lower() in (".md", ".txt")}
+
+
+def document_paths(det: dict) -> list[Path]:
+    """Alle Dokumente für `run` und `build`: document-Menge plus paper_markdown, deterministisch sortiert."""
+    return sorted(paper_markdown(det) | {_abs(f) for f in det.get("files", {}).get("document", [])}, key=str)
+
+
+def collect_graph(det, root, load_cached, seen):
+    """Semantik aus dem Cache zusammenführen, liefert (nodes, edges, stats). `seen` hält die schon
+    vergebenen IDs (AST) und wächst. Ohne Cache entsteht ein bloßer Dokument-Knoten, damit die
+    Datei im Graph sichtbar bleibt."""
+    nodes, edges, edge_seen = [], [], set()
+    pm, docs = paper_markdown(det), document_paths(det)
+    stats = {"documents": len(docs), "paper_markdown": sum(1 for p in docs if p in pm), "cached": 0, "missing": 0, "doc_nodes": 0}
+    for p in docs:
+        rel = rel_posix(p, root)
+        r = load_cached(p, root)
+        if r is None:
+            stats["missing"] += 1
+            title, _ = read_doc(p)
+            r = {"nodes": [{"id": docid(rel), "label": title, "file_type": "document",
+                            "source_file": rel, "source_location": None}], "edges": []}
+        else:
+            stats["cached"] += 1
+            # Cache aus Läufen vor der Hash-ID: Dokument-IDs umbenennen, Kanten mitziehen. Verglichen wird
+            # normalisiert, sonst fände ein Cache mit Windows-Pfaden (Backslash) sein Dokument nicht mehr.
+            remap = {n["id"]: docid(rel) for n in r.get("nodes", [])
+                     if n.get("file_type") == "document" and str(n["id"]).startswith("doc_") and src_norm(n.get("source_file")) == rel}
+            if remap:
+                r = {"nodes": [dict(n, id=remap.get(n["id"], n["id"])) for n in r.get("nodes", [])],
+                     "edges": [dict(e, source=remap.get(e["source"], e["source"]), target=remap.get(e["target"], e["target"]))
+                               for e in r.get("edges", [])]}
+        for n in r.get("nodes", []):
+            if n["id"] not in seen:
+                seen.add(n["id"]); nodes.append(n)
+                if n.get("file_type") == "document":
+                    stats["doc_nodes"] += 1
+        for e in r.get("edges", []):
+            k = (e["source"], e["target"], e["relation"])
+            if k not in edge_seen:
+                edge_seen.add(k); edges.append(e)
+    return nodes, edges, stats
 
 
 def cmd_build(a):
-    import networkx as nx
     from graphify.build import build_from_json
     from graphify.cache import load_cached
     from graphify.cluster import cluster, score_all
@@ -247,37 +321,12 @@ def cmd_build(a):
         if code:
             ast = extract(code)
     print(f"AST: {len(ast['nodes'])} Knoten, {len(ast['edges'])} Kanten", flush=True)
-    seen = {n["id"] for n in ast["nodes"]}
-    nodes, edges, missing = list(ast["nodes"]), list(ast["edges"]), 0
-    edge_seen = set()
-    ent_docs: dict[str, set] = {}
-    for f in det["files"]["document"]:
-        p = Path(f) if Path(f).is_absolute() else ROOT / f
-        r = load_cached(p, ROOT)
-        if r is None:
-            missing += 1
-            rel = str(p.relative_to(ROOT))
-            title, _ = read_doc(p)
-            r = {"nodes": [{"id": docid(rel), "label": title, "file_type": "document",
-                            "source_file": rel, "source_location": None}], "edges": []}
-        else:  # Cache aus Läufen vor der Hash-ID: Dokument-IDs umbenennen, Kanten mitziehen
-            rel = str(p.relative_to(ROOT))
-            remap = {n["id"]: docid(rel) for n in r.get("nodes", [])
-                     if n.get("file_type") == "document" and str(n["id"]).startswith("doc_") and n.get("source_file") == rel}
-            if remap:
-                r = {"nodes": [dict(n, id=remap.get(n["id"], n["id"])) for n in r.get("nodes", [])],
-                     "edges": [dict(e, source=remap.get(e["source"], e["source"]), target=remap.get(e["target"], e["target"]))
-                               for e in r.get("edges", [])]}
-        for n in r.get("nodes", []):
-            if n["id"] not in seen:
-                seen.add(n["id"]); nodes.append(n)
-        for e in r.get("edges", []):
-            k = (e["source"], e["target"], e["relation"])
-            if k in edge_seen:
-                continue
-            edge_seen.add(k); edges.append(e)
-    print(f"Semantik: {len(nodes)-len(ast['nodes'])} Knoten, {len(edges)-len(ast['edges'])} Kanten, ohne Cache {missing} Dokumente", flush=True)
-    extraction = {"nodes": nodes, "edges": edges, "hyperedges": [], "input_tokens": 0, "output_tokens": 0}
+    sem_nodes, sem_edges, st = collect_graph(det, ROOT, load_cached, {n["id"] for n in ast["nodes"]})
+    print(f"Dokumente: {st['documents']} erkannt (davon {st['paper_markdown']} als paper geführt), {st['cached']} im Cache, "
+          f"{st['missing']} ohne Cache; {st['doc_nodes']} Dokument-Knoten angelegt", flush=True)
+    print(f"Semantik: {len(sem_nodes)} Knoten, {len(sem_edges)} Kanten, ohne Cache {st['missing']} Dokumente", flush=True)
+    extraction = {"nodes": list(ast["nodes"]) + sem_nodes, "edges": list(ast["edges"]) + sem_edges,
+                  "hyperedges": [], "input_tokens": 0, "output_tokens": 0}
     G = build_from_json(extraction)
     comms = cluster(G)
     coh = score_all(G, comms)
@@ -292,38 +341,128 @@ def cmd_build(a):
     detect_for_report = dict(det)
     rep = generate(G, comms, coh, labels, gods, surprises, detect_for_report,
                    {"input": 0, "output": 0}, str(ROOT), suggested_questions=questions)
-    (out / "GRAPH_REPORT.md").write_text(rep)
+    (out / "GRAPH_REPORT.md").write_text(rep, encoding="utf-8")
     to_json(G, comms, str(out / "graph.json"))
-    (out / ".graphify_labels.json").write_text(json.dumps({str(k): v for k, v in labels.items()}, ensure_ascii=False))
+    (out / ".graphify_labels.json").write_text(json.dumps({str(k): v for k, v in labels.items()}, ensure_ascii=False), encoding="utf-8")
     save_manifest(det["files"])
     print(f"Graph: {G.number_of_nodes()} Knoten, {G.number_of_edges()} Kanten, {len(comms)} Communities", flush=True)
 
 
+def write_atomic(path: Path, text: str) -> None:
+    """Erst die Temp-Datei im selben Ordner, dann os.replace: kein halb geschriebener Cache-Eintrag."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def migrate_entry(d: dict) -> tuple[int, int]:
+    """Einen Cache-Eintrag an Ort und Stelle umschreiben; liefert (Pfadkorrekturen, Typkorrekturen)."""
+    nodes = [n for n in (d.get("nodes") or []) if isinstance(n, dict)]
+    edges = [e for e in (d.get("edges") or []) if isinstance(e, dict)]
+    paths = 0
+    for o in nodes + edges:
+        s = o.get("source_file")
+        if isinstance(s, str) and "\\" in s:
+            o["source_file"] = src_norm(s); paths += 1
+    types = 0
+    for n in nodes:
+        if n.get("file_type") == "concept":
+            n["file_type"] = "rationale"
+            if not n.get("entity_type"):
+                n["entity_type"] = "entity"  # der Index erkennt die Entität nur am gesetzten Typ
+            types += 1
+    return paths, types
+
+
+def cmd_migrate_cache(a):
+    """Caches aus Läufen vor POSIX-Pfad und Knotentyp rationale umschreiben (nur Standardbibliothek).
+    Standard ist berichten; --write schreibt atomar und ist idempotent."""
+    cdir = ROOT / "graphify-out" / "cache"
+    files = sorted(cdir.glob("*.json")) if cdir.is_dir() else []
+    scanned = to_change = paths = types = 0
+    for f in files:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            print(f"Übersprungen: {f.name} ist kein lesbarer Cache ({type(e).__name__})", file=sys.stderr)
+            continue
+        if not isinstance(d, dict):
+            print(f"Übersprungen: {f.name} ist kein Cache-Objekt", file=sys.stderr)
+            continue
+        scanned += 1
+        n_paths, n_types = migrate_entry(d)
+        paths += n_paths; types += n_types
+        if n_paths or n_types:
+            to_change += 1
+            if a.write:
+                try:
+                    write_atomic(f, json.dumps(d, ensure_ascii=False))
+                except (OSError, ValueError) as e:  # Datei unverändert, Temp-Datei ist weg
+                    fehler(f"{f.name} nicht geschrieben ({str(e)[:120]}). Lauf wiederholen.")
+    print(f"Cache: {scanned} Dateien geprüft, {to_change} {'geschrieben' if a.write else 'zu ändern'} "
+          f"({paths} Pfadkorrekturen, {types} Knoten concept → rationale)")
+    if not files:
+        print("Hinweis: kein Cache unter graphify-out/cache")
+    elif to_change:
+        print("danach wikitila_graph.py build und wikitila.py build" if a.write
+              else "mit --write anwenden, danach wikitila_graph.py build und wikitila.py build")
+
+
+def fehler(msg: str):
+    """Bedien- oder Umgebungsfehler: Meldung auf stderr, Exit 2 — dieselbe Regel wie wikitila.py.
+    Exit 1 bleibt gescheiterten Dokumenten von `run` vorbehalten, damit Aufrufer beides unterscheiden."""
+    print(f"FEHLER: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
 def main():
     global ROOT
+    # In Pipes hängt die Ausgabe sonst vom Zeichensatz des Systems ab (unter Windows die Codepage, nicht UTF-8)
+    for s in (sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", default=None, help="Ziel-Ordner (Vorgabe: WIKITILA_ROOT oder aktuelles Verzeichnis)")
+    ap.add_argument("--root", default=None, help="Ziel-Ordner (Vorgabe: WIKITILA_ROOT oder aktuelles Verzeichnis); vor oder nach dem Unterbefehl")
     sp = ap.add_subparsers(dest="cmd", required=True)
-    b = sp.add_parser("bench"); b.add_argument("--models", required=True); b.add_argument("--n", type=int, default=8)
+    # --root wirkt auch hinter dem Unterbefehl (migrate-cache --root DIR). SUPPRESS: fehlt es dort,
+    # bleibt der Wert des Hauptparsers bestehen — in jeder Python-Version, ohne Überschreiben durch None.
+    after = argparse.ArgumentParser(add_help=False)
+    after.add_argument("--root", default=argparse.SUPPRESS, help="Ziel-Ordner, wie --root vor dem Unterbefehl")
+
+    def sub(name, **kw):
+        return sp.add_parser(name, parents=[after], **kw)
+    b = sub("bench"); b.add_argument("--models", required=True); b.add_argument("--n", type=int, default=8)
     b.add_argument("--out", default=str(Path(os.environ.get("TMPDIR", "/tmp")) / "wikitila_bench.json"))
-    r = sp.add_parser("run"); r.add_argument("--model", required=True); r.add_argument("--workers", type=int, default=3)
+    r = sub("run"); r.add_argument("--model", required=True); r.add_argument("--workers", type=int, default=3)
     r.add_argument("--limit", type=int, default=0)
-    bu = sp.add_parser("build"); bu.add_argument("--no-ast", action="store_true")
+    bu = sub("build"); bu.add_argument("--no-ast", action="store_true")
+    mc = sub("migrate-cache", help="alte Caches auf POSIX-Pfade und rationale-Knoten umschreiben (Standard: nur berichten)")
+    mc.add_argument("--write", action="store_true")
     a = ap.parse_args()
     if a.root:
         ROOT = Path(a.root).resolve()
     if not ROOT.is_dir():
-        sys.exit(f"FEHLER: Ordner nicht gefunden: {ROOT}")
+        fehler(f"Ordner nicht gefunden: {ROOT}")
     os.chdir(ROOT)
     try:
-        {"bench": cmd_bench, "run": cmd_run, "build": cmd_build}[a.cmd](a)
+        res = {"bench": cmd_bench, "run": cmd_run, "build": cmd_build, "migrate-cache": cmd_migrate_cache}[a.cmd](a)
     except ImportError as e:
-        sys.exit(f"FEHLER: {e.name or e} fehlt. wikitila_graph.py braucht das Graphify-Paket (PyPI `graphifyy`) "
-                 "und networkx im aktuellen Python — siehe docs/installation.de.md.")
+        fehler(f"{e.name or e} fehlt. wikitila_graph.py braucht das Graphify-Paket (PyPI `graphifyy`) "
+               "und networkx im aktuellen Python — siehe docs/installation.de.md.")
     except urllib.error.URLError as e:
-        sys.exit(f"FEHLER: Ollama unter {OLLAMA} nicht erreichbar ({e.reason}). OLLAMA_URL prüfen.")
+        fehler(f"Ollama unter {OLLAMA} nicht erreichbar ({e.reason}). OLLAMA_URL prüfen.")
     except KeyboardInterrupt:
-        sys.exit("Abgebrochen.")
+        print("Abgebrochen.", file=sys.stderr)
+        sys.exit(130)
+    if a.cmd == "run" and res[1]:
+        sys.exit(1)  # gescheiterte Dokumente sind kein Erfolg; die Ursache steht in der FERTIG-Zeile und im Log
 
 
 if __name__ == "__main__":

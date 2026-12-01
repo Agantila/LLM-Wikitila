@@ -17,7 +17,7 @@ LLM-Wikitila ist ein **lokaler, evidenzorientierter Hybrid**: deterministische V
 | **Authority-Register** | kanonische Quelle, Ablösung, Gültigkeit | `authority_register.json` (Owner-geführt) |
 | **Antwort-Tor** | vier Antwortstatus + Abstention-Signale | modellfrei, deterministisch |
 | **Source-Manifest** | Coverage-Report | `manifest` → `.wikitila/source_manifest.json` |
-| **Index-/Quellstand-Abgleich** | Drift erkennen | `check` (neu/geändert/entfernt) |
+| **Index-/Quellstand-Abgleich** | Drift erkennen | `check` (neu/geändert/entfernt, nicht lesbar) |
 | **Schreibseite** | Frontmatter-Konvention neuer Dateien | `lint` (Pflichtfelder aus `[lint]` in wikitila.toml, zweistufig Verstoß/Hinweis, gleiche Lesesicht wie der Index) |
 | **Wissensgraph** (optional) | Navigation, Querbezüge, Lint-Kandidaten | Graphify + kleines lokales Modell, ohne Thinking |
 
@@ -41,6 +41,21 @@ wikitila.py search "Frage"
    Ausgabe: Datei, Überschrift, Originalpassagen, Flags, answer_status
 ```
 
+## Robustheit
+
+- **Unlesbares bleibt im Index (ADR-012).** Schlägt das Lesen einer Datei oder eines Ordners während `build` fehl (gesperrt, Cloud-Platzhalter offline, fehlende Rechte), behält der Eintrag seinen letzten Indexstand, statt zu verschwinden; `removed` gibt es nur für sicher fehlende Dateien. Der Zustand wird gemeldet, nicht geraten: `build` warnt auf stderr, `status` zeigt einen Hinweis, `check` zählt ihn als Drift, `search` warnt, und maschinenlesbar steht er im Schlüssel `unreadable`.
+- **Bedienfehler sind kein Antwortstatus.** Eine Frage ohne Suchbegriff (leer oder nur Stoppwörter) endet mit Exit 2 statt mit einem scheinbaren `nicht_belegt` (ADR-003). Ein gesperrter Index („ein anderer build läuft noch“) bekommt eine eigene Meldung.
+- Diese Änderungen erhöhen das Indexformat nicht: Ein Upgrade kostet nur den inkrementellen Build (ADR-006).
+
+## Graph-Schnittstelle
+
+`wikitila_graph.py` schreibt `graphify-out/graph.json`; `wikitila.py build` liest daraus die Dokument-Entitäts-Kanten. Die Schnittstelle zwischen beiden ist der relative Pfad:
+
+- **`source_file` ist immer POSIX-relativ** (Schrägstrich, bezogen auf den Ordner), auf jedem Betriebssystem — unter Windows lauteten die Pfade bisher mit Backslash und passten zu keiner indexierten Datei. Der Index liest alte Caches trotzdem; `wikitila_graph.py migrate-cache` berichtet sie und schreibt sie mit `--write` um.
+- **Entitäts-Knoten tragen `file_type: rationale`** statt `concept`, einen Typ, den Graphify nicht kennt. Der Index erkennt Entitäten in beiden Formen, alte Caches bleiben lesbar.
+- **Diagnose:** `status` meldet Dokument-Knoten mit Entitäts-Kanten ohne Index-Datei (Pfadformat oder Scope?) und die Abweichung zwischen Graph und Index; `--json` trägt sie unter `graph` (`present`, `documents`, `entity_edges`, `resolved_entity_edges`, `only_index`, `only_graph`).
+- **Grenze:** Der Cache-Schlüssel enthält die plattformeigene Pfadform. Nach einem Wechsel des Betriebssystems extrahiert `run` erneut.
+
 ## Design-Entscheidungen (mit Messbeleg)
 
 1. **Kein Vector-Store-Dienst.** 26.000 Abschnitte als Vektoren sind 80 MB; Brute-Force braucht 25 ms. Ein Embedding brachte nur in einer frühen Messung mit großen Abschnitten bis +0,18 MRR; in der Endpipeline wurde es nicht gebraucht, um R@10 1,00 zu erreichen. Falls je nötig: Vektoren als Tabelle in derselben SQLite-Datei (optional, aus).
@@ -55,8 +70,8 @@ wikitila.py search "Frage"
 | Status | Bedeutung |
 |---|---|
 | `belegt` | Datei, Überschrift und zitierte Originalpassage vorhanden |
-| `widersprüchlich` | mehrere Werte gefunden; Auflösung sichtbar (`überholt durch`, `kanonisch`) |
+| `widersprüchlich` | mehrere Werte gefunden; Auflösung sichtbar (`überholt durch`, `kanonisch`). Eine abgelöste Quelle im Ergebnis ist sichtbar und wird über `superseded_in_results`/`resolved_by_authority` ausgewiesen |
 | `belegt_gueltigkeit_unbestaetigt` | Beleg vorhanden, fachliche Gültigkeit offen (`proposed`, nicht bestätigt) |
 | `nicht_belegt` | keine belastbare Antwort im Repository |
 
-Signale für den Agenten: `unmatched_terms` (Begriff fehlt im gesamten Korpus), `top1_missing_terms` (Begriff fehlt im Top-1-Ergebnis), `term_coverage`/`uncovered` (Coverage-Note: welcher Begriff hat keinen ko-lokalen Beleg im selben Chunk — Analog zu Auto Ontologys `check_answerable`), `bm25_top` (roher Relevanzwert) und `trace` (aufgelöste Register-Regeln und Begründung des Antwort-Tors). Nahe-am-Thema-Fragen („Safe Zones für Pinterest“) sind ohne Semantik nicht lexikalisch abweisbar — der Agent trifft die Abstention auf Basis dieser Signale; die Coverage-Note macht sie belegbar. Vorab prüft `wikitila.py coverage "Frage"` die Abdeckung ohne Ranking.
+Signale für den Agenten: `unmatched_terms` (Begriff fehlt im gesamten Korpus), `top1_missing_terms` (Begriff fehlt im Top-1-Ergebnis), `term_coverage`/`uncovered` (Coverage-Note: welcher Begriff hat keinen ko-lokalen Beleg im selben Chunk — Analog zu Auto Ontologys `check_answerable`), `bm25_top` (roher Relevanzwert), `trace` (aufgelöste Register-Regeln und Begründung des Antwort-Tors) sowie `superseded_in_results`/`resolved_by_authority` (steht eine abgelöste Datei im Ergebnis, und hat jede ihre Nachfolgerin ebenfalls im Ergebnis — dann ist `widersprüchlich` eine sichtbar aufgelöste Ablösung, kein unerklärter Widerspruch). Nahe-am-Thema-Fragen („Safe Zones für Pinterest“) sind ohne Semantik nicht lexikalisch abweisbar — der Agent trifft die Abstention auf Basis dieser Signale; die Coverage-Note macht sie belegbar. Vorab prüft `wikitila.py coverage "Frage"` die Abdeckung ohne Ranking.

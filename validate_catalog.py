@@ -51,8 +51,10 @@ def norm_status(s: str) -> str:
 
 
 def load_catalog(path: str) -> list[dict]:
-    gold = W.load_jsonl(path, {"q": str, "kind": str, "expect": list})
-    for i, g in enumerate(gold, 1):
+    """Liest den Katalog und prüft kind, passage, answer und dass jeder Fall einen Suchbegriff hat
+    (sonst wäre `nicht_belegt` mit Exit 0 ein Bedienfehler als Antwortstatus). Fehler mit Datei und Zeile."""
+    cases = W.jsonl_cases(path, {"q": str, "kind": str, "expect": list})
+    for i, (ln, g) in enumerate(cases, 1):
         if g["kind"] not in KINDS:
             raise W.WikitilaError(f"{path}: Fall {i} ({g['q'][:40]!r}): kind {g['kind']!r} unbekannt "
                                   f"(erlaubt: {', '.join(KINDS)})")
@@ -60,10 +62,17 @@ def load_catalog(path: str) -> list[dict]:
             raise W.WikitilaError(f"{path}: Fall {i}: passage muss eine Liste von Texten sein")
         if g.get("answer") is not None and norm_status(g["answer"]) not in STATUS:
             raise W.WikitilaError(f"{path}: Fall {i}: answer {g['answer']!r} unbekannt (erlaubt: {', '.join(sorted(STATUS))})")
-    return gold
+        if not W.tokens(g["q"]):
+            raise W.WikitilaError(f"{path}:{ln}: Fall {i} ({g['q'][:40]!r}) enthält keinen Suchbegriff "
+                                  f"(leer oder nur Stoppwörter)")
+    return [g for _, g in cases]
 
 
 def main() -> None:
+    # In Pipes hängt die Ausgabe sonst vom Zeichensatz des Systems ab (unter Windows die Codepage, nicht UTF-8)
+    for s in (sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description="Katalog-Validierung (Recall, Passage, Coverage, Negativ, Antwortstatus)")
     ap.add_argument("--root", default=".")
     ap.add_argument("--catalog", required=True)
@@ -95,9 +104,6 @@ def main() -> None:
 def run(c, cfg, gold: list[dict], a) -> list[str]:
     """Misst den Katalog und druckt den Bericht. Rückgabe: verletzte Gate-Kriterien."""
     indexed = {p for (p,) in c.execute("select path from files")}
-
-    # --- Teilmenge für Datei-Recall: indexierbare Fälle mit erwarteter Datei ---
-    indexable = [g for g in gold if g["kind"] in ("positiv", "authority") and g["expect"]]
 
     ranks, lat, miss_detail = [], [], []
     passage_total = passage_top1 = passage_full1 = passage_topk = 0

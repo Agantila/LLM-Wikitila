@@ -44,6 +44,8 @@ Every answer carries `answer_status` (`belegt` · `widersprüchlich` · `belegt_
 For humans: [docs/installation.en.md](docs/installation.en.md) — prerequisites, step by step, troubleshooting.
 For AI agents: [docs/agentic-setup.en.md](docs/agentic-setup.en.md) — installation, usage, answer contract, and maintenance rules for agents (German: [docs/agentic-setup.de.md](docs/agentic-setup.de.md)).
 
+**Platform note:** The commands in this README use Linux/macOS notation (`python3`, `/path/…`). On Windows the interpreter is called `python` or `py -3` and paths read `C:/…`; `./install.sh` and `./wikitila` (Git Bash) select the interpreter themselves. Details: section [Windows](docs/installation.en.md#windows) in the installation guide.
+
 ## What's included
 
 ```
@@ -51,8 +53,9 @@ LLM-Wikitila/
 ├── wikitila.py                # Main tool: build · search · coverage · status · manifest · check · lint · eval · embed
 ├── wikitila_graph.py          # Optional: local Graphify extraction (Ollama, no thinking)
 ├── validate_catalog.py        # Validation against a question catalog (3 measurement levels)
-├── test_wikitila.py           # 49 unit tests (synthetic corpus, no network/Ollama)
-├── install.sh                 # Installer for a target folder
+├── test_wikitila.py           # Unit tests (synthetic corpus, no network/Ollama)
+├── install.sh                 # Installer for a target folder (selects the interpreter itself)
+├── requirements-optional.txt  # optional dependencies of the knowledge graph (pinned)
 ├── config.example.toml        # Example configuration (→ wikitila.toml)
 ├── authority_register.example.json  # Template for the authority register
 ├── golden_catalog.example.jsonl     # Template for the question catalog
@@ -61,7 +64,7 @@ LLM-Wikitila/
 ├── CHANGELOG.md               # Version history
 ├── examples/demo-corpus/      # Synthetic mini folder for the example catalog (CI validation)
 ├── pm/                        # Project management: status, backlog, roadmap, plans, ADRs, memory, sessions
-├── .github/                   # CI (tests + demo validation), Dependabot, issue/PR templates
+├── .github/                   # CI (tests, static check, demo validation), Dependabot (Actions, pip), issue/PR templates
 ├── skills/llm-wikitila/       # Skill for AI agents (with reference)
 ├── diagrams/                  # Stack composition diagram (PNG + editable .excalidraw)
 ├── review/                    # Review meta-prompt (EN + DE) and review reports
@@ -81,7 +84,7 @@ Source: [diagrams/stack-komposition.en.excalidraw](diagrams/stack-komposition.en
 | Python | **≥ 3.11** (standard library suffices for search) | yes |
 | SQLite with FTS5 | included in Python ≥ 3.11 | yes |
 | Ollama + `maternion/ling-3.0-tiny:8b` | only for the knowledge graph | optional |
-| Graphify package (`pip install graphifyy==0.4.16 networkx==3.6.1`) | only for the knowledge graph | optional |
+| Graphify package (`python3 -m pip install -r requirements-optional.txt`, pinned: `graphifyy==0.4.16`, `networkx==3.6.1`) | only for the knowledge graph | optional |
 | `embeddinggemma:latest` (Ollama) + `numpy` | only for optional embeddings | optional |
 
 No Docker, no vector-store service, no cloud. The search index is a single SQLite file inside the target folder (`.wikitila/index.db`).
