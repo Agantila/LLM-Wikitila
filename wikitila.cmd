@@ -11,7 +11,7 @@ if "%PYTHON%"=="" goto choose
 exit /b %ERRORLEVEL%
 :choose
 py -3 -c "import sys; assert sys.version_info >= (3, 11)" >nul 2>&1
-if errorlevel 1 fallback
+if errorlevel 1 goto fallback
 py -3 "%~dp0wikitila.py" %*
 exit /b %ERRORLEVEL%
 :fallback

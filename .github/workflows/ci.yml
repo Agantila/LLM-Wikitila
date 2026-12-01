@@ -91,13 +91,13 @@ jobs:
           grep -Eq '^Interpreter: python( |$)' "$TMP/install2.log"
       - name: wikitila.cmd (nur Windows)
         if: runner.os == 'Windows'
+        shell: cmd
         run: |
-          # Einstieg für cmd und PowerShell ohne Git Bash, aufgerufen über cmd.exe gegen den Rauchtest-Ordner.
-          # Prüft zusätzlich direkte Office-Extraktion (.docx) unter nativem Windows.
-          # Die äußeren Anführungszeichen sind nötig: cmd /c entfernt sonst das erste und das letzte.
-          python -c 'import pathlib, zipfile, os; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "ziel" / "angebot.docx"; z = zipfile.ZipFile(p, "w"); z.writestr("word/document.xml", "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>Lieferkonditionen 549 EUR</w:t></w:r></w:p></w:body></w:document>"); z.close()'
-          WINREPO="$(cygpath -w "$GITHUB_WORKSPACE")"
-          WINZIEL="$(cygpath -w "$RUNNER_TEMP/ziel")"
-          cmd //c "\"\"$WINREPO\\wikitila.cmd\" --root \"$WINZIEL\" build\""
-          cmd //c "\"\"$WINREPO\\wikitila.cmd\" --root \"$WINZIEL\" status\"" | grep -q "Dateien 2"
-          cmd //c "\"\"$WINREPO\\wikitila.cmd\" --root \"$WINZIEL\" search \"Lieferkonditionen 549\"\"" | grep -q "angebot.docx"
+          python -c "import pathlib, zipfile, os; p = pathlib.Path(os.environ['RUNNER_TEMP']) / 'ziel' / 'angebot.docx'; z = zipfile.ZipFile(p, 'w'); z.writestr('word/document.xml', '<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>Lieferkonditionen 549 EUR</w:t></w:r></w:p></w:body></w:document>'); z.close()"
+          if errorlevel 1 exit /b 1
+          call "%GITHUB_WORKSPACE%\wikitila.cmd" --root "%RUNNER_TEMP%\ziel" build
+          if errorlevel 1 exit /b 1
+          call "%GITHUB_WORKSPACE%\wikitila.cmd" --root "%RUNNER_TEMP%\ziel" status | findstr /C:"Dateien 2"
+          if errorlevel 1 exit /b 1
+          call "%GITHUB_WORKSPACE%\wikitila.cmd" --root "%RUNNER_TEMP%\ziel" search "Lieferkonditionen 549" | findstr /C:"angebot.docx"
+          if errorlevel 1 exit /b 1
