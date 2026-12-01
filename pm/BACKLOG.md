@@ -6,7 +6,6 @@ Priorität: P1 = als Nächstes · P2 = bald · P3 = bei Gelegenheit. Status: ✅
 
 | ID | Prio | Status | Thema | Bezug |
 |---|---|---|---|---|
-| B-028 | P1 | 🟡 | Suite auf Windows grün: Fixtures (aufräumen erst nach dem Schließen der Verbindungen), Subprozess-Encoding, UTF-8-Ausgabe in allen drei Skripten und die CI-Matrix `windows-latest` sind umgesetzt. Offen: der erste Lauf auf dem Windows-Runner nach dem Push | Review 2026-11-30 (F16), Plan 2026-11-30-partnerreview |
 | B-061 | P3 | ⏳ | Graph-Qualität nach 0.5.0 (aus `NVIDIA/auto-ontology`): Fenster-Extraktion für lange Dokumente (`windows.py`, statt 7.000-Zeichen-Kappung) und optionales `wikitila_graph.py verify` (`supported`/`unsupported`/`absent`, standardmäßig nur berichtend) | Plan 2026-12-01-office-dateitypen (Abschnitt 2a) |
 | B-050 | P2 | ⏳ | Register-Alias: Freitext `note` und Teilstring-Treffer wirken als Alias, die Doku nennt nur `scope`. Alias auf `id`/`scope`/`aliases` mit Wort-Treffer — ranking-ändernd, erst am Owner-Katalog messen, dann ADR | Plan (N7), B-010 |
 | B-021 | P2 | 🟡 | Doku-Teil erledigt (indexierte Frontmatter-Felder in architecture.de/en, README, Prompts). Offen: Entscheidung tags/type indexieren (Messung, dann ADR) | Review 2026-11-27 (F3) |
@@ -24,6 +23,7 @@ Priorität: P1 = als Nächstes · P2 = bald · P3 = bei Gelegenheit. Status: ✅
 
 | ID | Thema | Erledigt | Bezug |
 |---|---|---|---|
+| B-028 | Suite auf Windows grün: Fixtures (`neues_verzeichnis`, SQLite-Close vor TempDir-Cleanup), Subprozess-Encoding, UTF-8-Ausgabe, LF bei `GRAPH_REPORT.md`, `goto` in `wikitila.cmd` und CI-Matrix `windows-latest` Python 3.11–3.14 grün (PR #5) | 2026-12-01 | Review 2026-11-30 (F16), PR #5 |
 | B-054 | `wikitila_extract.py`: Stdlib-Extraktoren für OOXML (`.docx`, `.xlsx`, `.pptx`) und OpenDocument (`.odt`, `.ods`, `.odp`) strukturerhaltend (Überschriften, Blätter mit Spaltenübersicht und selbsttragenden Zeilen, Folien + Notizen, Metadaten) | 2026-12-01 | ADR-013 |
 | B-055 | `wikitila_extract.py`: Stdlib-Extraktoren für `.csv`/`.tsv` (Dialekt + CP1252-Fallback) und `.rtf` (Unicode/CP1252) sowie optionales `.pdf` über `pypdf` (`Seite N`, ohne `pypdf` sauber als `fehlendes_paket`) | 2026-12-01 | ADR-013 |
 | B-056 | Sicherheit und Robustheit für Office-Container: ZIP-Bomben-Schutz, `<!DOCTYPE`/`<!ENTITY`-Ablehnung, Tabellen-Wiederholungsgrenzen, Verschlüsselungs- und Scan-PDF-Erkennung, `"~$*"` in `extra_ignore`, getrennte Grenzen `max_file_bytes`/`max_binary_bytes`/`max_extracted_chars` | 2026-12-01 | ADR-013 |

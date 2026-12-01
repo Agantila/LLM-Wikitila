@@ -1,16 +1,16 @@
 # Status
 
-**Stand:** 2026-12-01 · **Version:** 0.4.1 (Tag `v0.4.1`); 0.4.2 und 0.5.0 im Branch `fix/produktionshaertung-0.4.2` umgesetzt, nicht gepusht · **Repo:** <https://github.com/Agantila/LLM-Wikitila>
+**Stand:** 2026-12-01 · **Version:** 0.5.0 (Tag `v0.5.0`, enthält 0.4.2 + Office-Standardformate ADR-013 + B-011) · **Repo:** <https://github.com/Agantila/LLM-Wikitila>
 
-**Einsatz:** Erster Produktiveinsatz im Referenz-Vault des Owners über einen Release-Worktree (siehe [Einsatz](#einsatz)); zweite Installation bei einem Partner (Windows, Ein-Index-Betrieb)
+**Einsatz:** Produktiveinsatz im Referenz-Vault des Owners über den Release-Worktree `../LLM-Wikitila-release` (`v0.5.0`); zweite Installation bei einem Partner (Windows, Ein-Index-Betrieb)
 
 ## Gates
 
 | Gate | Wert |
 |---|---|
-| Unit-Tests | ✅ 180/180 (2026-12-01, lokal Python 3.14.10), inkl. Office-/PDF-Extraktor und Graph-Stubs, auch im Lauf ohne UTF-8-Vorgabe (`LC_ALL=C`, `PYTHONIOENCODING` entfernt) |
+| Unit-Tests | ✅ 180/180 (2026-12-01, lokal Python 3.14.10 und CI Linux + Windows Python 3.11–3.14), inkl. Office-/PDF-Extraktor und Graph-Stubs, auch im Lauf ohne UTF-8-Vorgabe (`LC_ALL=C`, `PYTHONIOENCODING` entfernt) |
 | Statische Prüfung | ✅ ruff, Pyflakes-Regeln, kein Befund (2026-12-01) |
-| GitHub-CI | ⚠️ Matrix seit 2026-12-01 mit `ubuntu-latest` und `windows-latest` (Python 3.11 bis 3.14), `wikitila.cmd` inkl. `.docx`-Rauchtest und eigenem Job für die statische Prüfung; erster Lauf nach dem Push. Zuletzt grün: PR #4 auf Python 3.11 bis 3.14 (Linux) |
+| GitHub-CI | ✅ 9/9 grün auf PR #5 (2026-12-01): `static`, `ubuntu-latest` und `windows-latest` (Python 3.11 bis 3.14), inkl. Store-Stub und `wikitila.cmd` mit `.docx`-Rauchtest |
 | Demo-Katalog (`examples/demo-corpus`) | ✅ R@10 1,00 · MRR 1,000 · Antwortstatus 5/7 (unverändert) · `--gate` bestanden · `lint --all` 0 Verstöße |
 | Referenz-Vault (Messung 2026-11-27, v0.4.1, 1.549 Dateien) | R@10 1,00 ✅ · MRR 0,764 ⚠️ (Ziel 0,80) · Passagen Top-1 48 % · Abstention-Signal 8/8 · Antwortstatus 27/44 |
 | Referenz-Vault (2026-11-27, v0.4.0, Chunk-Summe) | R@10 0,94 · MRR 0,682 · Passagen Top-1 42 % |
@@ -37,15 +37,13 @@
 
 ## Offen / nächster Schritt
 
-1. 🟡 **Push, Pull Request & Windows-CI (Plan Abschnitt 8, Punkt A):** Alle Änderungen für 0.4.2, 0.5.0 und Office-Standard-Dateitypen (ADR-013) sind lokal umgesetzt und alle 6 Gates sind grün (180/180 Tests). Offen: Commit auf Auftrag des Owners, Push durch den Owner, PR öffnen und ersten Lauf der CI auf `windows-latest` (inkl. `wikitila.cmd` + `.docx`-Rauchtest) prüfen.
-2. ⏳ **Release-Schnitt `v0.5.0` (Plan Abschnitt 8, Punkt B):** Sobald die CI auf Linux und Windows grün ist: `__version__ = "0.5.0"`, `CHANGELOG.md`-Abschnitt, Tag `v0.5.0`, Release-Worktree umstellen. Version und Tag stehen noch auf 0.4.1; 0.5.0 enthält 0.4.2 + Office-Extraktion (`INDEX_FORMAT` 3 → 4).
-3. ⏳ **Owner-Messung am eigenen Katalog (Plan Abschnitt 8, Punkt C; B-041, B-050, B-015):** Katalog per `--split` teilen, mit `--explain` die verfehlten/Rang-2–9-Fälle (inkl. der zwölf aus B-010) einordnen, `--sweep-gate` am Kalibrierungsteil, `passage_widen` für B-015 messen. Erst danach: Antwort-Tor-Vorgabe, Alias-Korrektur (N7).
-4. ⏳ **Upgrade Partnerinstallation (Plan Abschnitt 8, Punkt D; Windows, `.wikitila-parts`):** Vor dem ersten `build` `[corpus] include_hidden = [".wikitila-parts"]` eintragen, sonst fallen die 186 Auszüge aus dem Index; `migrate-cache --write`, Graph- und Index-Neubau (`INDEX_FORMAT` 3 → 4), später Übergang auf direkte Office-Extraktion.
-5. ⏳ **E11:** Die Patches der Partnerinstallation (Commits `2a29e62`, `599f3eb`) anfordern und mit der eigenen Umsetzung von B-034 und B-035 vergleichen.
-6. ⏳ **E7:** `wikitila-prep` ins Repo (AP 19) — mit ADR-013 nur noch als optionale Sonderbrücke für Scan-PDFs (OCR) und Legacy-Formate (`.doc`/`.xls`/`.ppt`).
-7. 🟡 **B-010:** Regression aus 0.3.0 mit 0.4.1 behoben: R@10 1,00, MRR 0,764. Bis zum Ziel 0,80 fehlen Verbesserungen für 12 Fälle auf Rang 2–9 (Plan 2026-11-27-b010-ranking); Ursachenanalyse über `validate_catalog.py --explain` (B-041).
-8. 🟡 **B-015/B-016:** Passagen-Präsenz 48 % (Top-1, volle Passagen), Coverage-Note < 1,0 auf 7/8 Negativfällen, Antwortstatus 27/44 — Opt-in `passage_widen` ist messbereit; Abweichungen im Owner-Katalog prüfen.
-9. ⏳ **B-013 / B-061:** Release-Signierung (signierte Tags) prüfen; nach 0.5.0 ggf. Graph-Fensterung (`windows.py`) und Offline-Kanten-Verifikation (`verify.py`).
+1. ⏳ **Owner-Messung am eigenen Katalog nach Wechsel auf `v0.5.0` (Plan Abschnitt 8, Punkt C; B-041, B-050, B-015):** Im Referenz-Vault `build`, `check`, `doctor`, dann Katalog per `--split` teilen, mit `--explain` die verfehlten/Rang-2–9-Fälle (inkl. der zwölf aus B-010) einordnen, `--sweep-gate` am Kalibrierungsteil, `passage_widen` für B-015 messen. Erst danach: Antwort-Tor-Vorgabe, Alias-Korrektur (N7).
+2. ⏳ **Upgrade Partnerinstallation (Plan Abschnitt 8, Punkt D; Windows, `.wikitila-parts`):** Vor dem ersten `build` `[corpus] include_hidden = [".wikitila-parts"]` eintragen, sonst fallen die 186 Auszüge aus dem Index; `migrate-cache --write`, Graph- und Index-Neubau (`INDEX_FORMAT` 3 → 4), später Übergang auf direkte Office-Extraktion.
+3. ⏳ **E11:** Die Patches der Partnerinstallation (Commits `2a29e62`, `599f3eb`) anfordern und mit der eigenen Umsetzung von B-034 und B-035 vergleichen.
+4. ⏳ **E7:** `wikitila-prep` ins Repo (AP 19) — mit ADR-013 nur noch als optionale Sonderbrücke für Scan-PDFs (OCR) und Legacy-Formate (`.doc`/`.xls`/`.ppt`).
+5. 🟡 **B-010:** Regression aus 0.3.0 mit 0.4.1 behoben: R@10 1,00, MRR 0,764. Bis zum Ziel 0,80 fehlen Verbesserungen für 12 Fälle auf Rang 2–9 (Plan 2026-11-27-b010-ranking); Ursachenanalyse über `validate_catalog.py --explain` (B-041).
+6. 🟡 **B-015/B-016:** Passagen-Präsenz 48 % (Top-1, volle Passagen), Coverage-Note < 1,0 auf 7/8 Negativfällen, Antwortstatus 27/44 — Opt-in `passage_widen` ist messbereit; Abweichungen im Owner-Katalog prüfen.
+7. ⏳ **B-013 / B-061:** Release-Signierung (signierte Tags) prüfen; nach 0.5.0 ggf. Graph-Fensterung (`windows.py`) und Offline-Kanten-Verifikation (`verify.py`).
 
 ## Einsatz
 
@@ -58,6 +56,5 @@ Release-Wechsel: `git -C <release-worktree> checkout vX.Y.Z`, dann im Vault `bui
 
 ## Risiken
 
-- ⚠️ Die Windows-Seite von 0.4.2 und 0.5.0 ist aus der Simulation auf Linux abgeleitet (`LC_ALL=C` ohne UTF-8-Vorgabe) und noch auf keinem Windows gelaufen; der erste CI-Lauf auf `windows-latest` steht nach dem Push aus. `wikitila.cmd` ist ebenfalls ungetestet.
-- ⚠️ 0.5.0 enthält zwei Vertragsänderungen: `check` endet bei Drift mit Exit 1, und versteckte Ordner fallen aus dem Index. Beides steht im Changelog; die Partnerinstallation muss `.wikitila-parts` in `include_hidden` eintragen oder den Ordner sichtbar anlegen.
+- ⚠️ 0.5.0 enthält zwei Vertragsänderungen und einen Indexformat-Sprung (`"3"` → `"4"`): `check` endet bei Drift mit Exit 1, versteckte Ordner fallen aus dem Index, und der erste `build` baut einmal vollständig neu. Die Partnerinstallation muss vor dem ersten `build` `.wikitila-parts` in `include_hidden` eintragen oder den Ordner sichtbar anlegen.
 - ⚠️ Der Release-Worktree verweist mit absolutem Pfad auf dieses Repo. Wer das Repo verschiebt, muss `git worktree repair` ausführen.

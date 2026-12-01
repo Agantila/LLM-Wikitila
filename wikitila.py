@@ -36,7 +36,7 @@ try:
 except ModuleNotFoundError:  # Python < 3.11
     tomllib = None
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 MAX_FILE_BYTES = 600_000   # Vorgabe für Textdateien (Bytes); Binärcontainer über [corpus] max_binary_bytes
 # Indexformat (ADR-006): erhöhen, sobald sich ändert, was build aus einer unveränderten Datei
 # erzeugt (Parsing, Chunking, Felder, Hash). Ein abweichender Wert erzwingt beim nächsten build einen Vollneubau.

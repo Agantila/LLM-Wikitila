@@ -4,7 +4,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [Unreleased]
 
-Produktionshärtung nach dem Review aus einer Partnerinstallation sowie direkte Unterstützung für Office-Standard-Dateitypen (ADR-013) und Qualitäts-/Performance-Härtung (B-011, AO-1 bis AO-6). Pläne: [pm/plans/2026-11-30-partnerreview.md](pm/plans/2026-11-30-partnerreview.md), [pm/plans/2026-12-01-office-dateitypen.md](pm/plans/2026-12-01-office-dateitypen.md), Review: [review/report-2026-11-30-partnervault.md](review/report-2026-11-30-partnervault.md). Darin die Vertragsänderungen für 0.5.0, am 2026-12-01 entschieden (ADR-007, 008, 009, 011 und 013). **Einmaliger Vollneubau beim ersten `build` nach dem Upgrade:** `INDEX_FORMAT` steigt von `"3"` auf `"4"` (Rohbyte-Hashing und Office-Extraktion, ADR-006).
+## [0.5.0] — 2026-12-01
+
+Enthält die gesamte Produktionshärtung (0.4.2) nach dem Review aus einer Partnerinstallation, die Vertrags- und Betriebsverbesserungen (0.5.0) sowie direkte Unterstützung für Office-Standard-Dateitypen (ADR-013) und Qualitäts-/Performance-Härtung (B-011, AO-1 bis AO-6). Pläne: [pm/plans/2026-11-30-partnerreview.md](pm/plans/2026-11-30-partnerreview.md), [pm/plans/2026-12-01-office-dateitypen.md](pm/plans/2026-12-01-office-dateitypen.md), Review: [review/report-2026-11-30-partnervault.md](review/report-2026-11-30-partnervault.md). Darin die Vertragsänderungen für 0.5.0, am 2026-12-01 entschieden (ADR-007, 008, 009, 011 und 013). **Einmaliger Vollneubau beim ersten `build` nach dem Upgrade:** `INDEX_FORMAT` steigt von `"3"` auf `"4"` (Rohbyte-Hashing und Office-Extraktion, ADR-006).
 
 ### Behoben
 - **Erster Graph-Lauf scheitert nicht mehr.** Seit 0.4.0 brach jeder erste `wikitila_graph.py run` ab (`save_cached` war nur in `cmd_run` importiert), endete mit Exit 0 und nannte die Ursache nur im Log. Scheitern Dokumente, endet `run` jetzt mit Exit 1 und nennt die erste Ursache auf der Konsole. (B-034)
