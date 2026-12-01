@@ -179,6 +179,9 @@ python3 wikitila.py --root <ordner> doctor [--deep] [--fix] [--lint] [--json]
 | `GRAPH_PFADE`, `GRAPH_SCOPE` | Hinweis | Graph und Index weichen ab | `migrate-cache`, `run`, Scope angleichen |
 | `GRAPH_UNLESBAR` | Befund | `graph.json` beschädigt | `wikitila_graph.py build` |
 | `LINT_VERSTOSSE` | Hinweis | (nur `--lint`) Dateien verletzen den Schreib-Vertrag | `lint --all` |
+| `OFFICE_PDF_EXTRA_FEHLT` | Hinweis | `.pdf`-Dateien im Scope, `pypdf` nicht installiert | `pip install pypdf` oder `.pdf` aus `include_ext` nehmen |
+| `OFFICE_UNEXTRAHIERBAR` | Hinweis | Office-/PDF-Dateien verschlüsselt, beschädigt oder ohne Text (Scan-PDF) | Passwort entfernen, reparieren oder OCR |
+| `OFFICE_LEGACY_VORHANDEN` | Hinweis | alte Binärformate (`.doc`/`.xls`/`.ppt`) im Ordner | in `.docx`/`.xlsx`/`.pptx` oder `.odt`/`.ods`/`.odp` speichern |
 
 ## Maschinenlesbare Ausgaben
 
@@ -187,8 +190,8 @@ Mit `--json` steht auf stdout **nur das JSON-Objekt**; Warnungen und Hinweise ge
 | Befehl | Schlüssel |
 |---|---|
 | `search --json` | `results` (je Treffer Datei, `heading`, `passages`, `score`, `why`), `answer_status`, `superseded_in_results`, `resolved_by_authority`, `unmatched_terms`, `top1_missing_terms`, `term_coverage`, `uncovered`, `uncovered_hint`, `trace`, `bm25_top`, `note`, `warnings`, `ms` |
-| `build --json` | `format`, `version`, `full_rebuild` (wahr bei formatbedingtem Vollneubau), `files`, `changed`, `removed` (Liste), `unreadable` (Liste), `chunks`, `link_edges`, `entity_assignments`, `seconds` |
-| `check --json` | `drift`, `index_exists`, `format_outdated`, `counts` (`scope`, `indexed`, `new_changed`, `removed`, `unreadable`), `new_changed`, `removed`, `unreadable` (vollständige Listen) |
+| `build --json` | `format`, `version`, `full_rebuild` (wahr bei formatbedingtem Vollneubau), `files`, `changed`, `removed` (Liste), `unreadable` (Liste), `unextractable` (Liste `[{path, reason}]`), `chunks`, `link_edges`, `entity_assignments`, `seconds` |
+| `check --json` | `drift`, `index_exists`, `format_outdated`, `counts` (`scope`, `indexed`, `new_changed`, `removed`, `unreadable`), `new_changed`, `removed`, `unreadable`, `unextractable` (vollständige Listen) |
 | `status --json` | `version`, `index_format`, `format_current`, `built`, `files`, `chunks`, `link_edges`, `entity_assignments`, `vectors`, `hints` (Liste der Hinweise, zusätzlich als Text), `graph` mit `present`, `documents`, `entity_edges`, `resolved_entity_edges`, `only_index`, `only_graph` (bei unlesbarer `graph.json` sind die Zahlen `null`) |
 | `manifest --json` | das Manifest-Objekt, dasselbe das `manifest` als `.wikitila/source_manifest.json` schreibt; `totals.excluded_hidden` seit 0.5.0 |
 | `init --json` | `ordner`, `config_neu`, `register_neu`, `gitignore_neu`, `build`, `check`, `status`, `drift`, `hinweis` |

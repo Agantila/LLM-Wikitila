@@ -15,7 +15,9 @@ Arbeite in dieser Reihenfolge und FRAGE bei jedem offenen Punkt nach, bevor du s
 
 1. ROOT & SCOPE
    - Welcher Ordner ist der kanonische Vault? (Vorgabe: aktueller Ordner.)
-   - Welche Dateitypen? (Vorgabe .md/.txt; alles andere zählt als Ausschluss im Manifest.)
+   - Welche Dateitypen? (Vorgabe: .md, .txt und die Office-Standardformate .docx/.xlsx/.pptx/.odt/.ods/.odp/.csv/.tsv/.rtf
+     ohne Zusatzpakete, .pdf mit optionalem `pip install pypdf`; alte Binärformate .doc/.xls/.ppt zählen als Ausschluss im
+     Manifest. Eine bestehende wikitila.toml behält ihr gesetztes include_ext, bis es dort erweitert wird.)
    - Was muss raus? → .graphifyignore anlegen/pflegen (node_modules, Fremdcode, Kopien, Archive).
    - Versteckte Ordner (Name mit Punkt: .trash, .obsidian, .wikitila-parts …) sind standardmäßig
      nicht im Index — gelöschte Notizen dürfen nicht antworten. Nur was die Suche wirklich braucht,
@@ -119,6 +121,8 @@ SCHRITT 2 — INDEX & VERIFIKATION:
 - wikitila.py --root <ordner> build   (baut bei geändertem Indexformat vollständig neu; status zeigt es vorher)
   Im build-Bericht die Zahl „entfernt“ prüfen: Versteckte Ordner sind seit 0.5.0 nicht mehr im
   Index — bei Bedarf [corpus] include_hidden setzen oder den Ordner sichtbar anlegen.
+  Der build-Bericht meldet außerdem PDFs ohne installiertes pypdf sowie verschlüsselte, beschädigte oder
+  textlose Office-Dateien („nicht extrahierbar“) — pypdf nachinstallieren oder die Datei reparieren, dann build.
 - wikitila.py --root <ordner> manifest
 - wikitila.py --root <ordner> check    (Exit 0 = aktuell; Exit 1 = Drift → build wiederholen)
 - wikitila.py --root <ordner> doctor   (kein BEFUND)
@@ -231,6 +235,7 @@ python3 wikitila_graph.py run --backend openai --url https://api.anbieter.de/v1 
 - Der Index enthält Volltext → `.wikitila/` bleibt in `.gitignore`.
 - `check` endet seit 0.5.0 mit Exit 1 bei Drift (vorher 0 und nur Text) — Skripte, die 0 erwarten, anpassen.
 - Versteckte Ordner sind seit 0.5.0 nicht im Index. Ein Generator-Ordner wie `.wikitila-parts/` fällt beim ersten `build` als „entfernt“ aus dem Index: ihn sichtbar anlegen oder in `[corpus] include_hidden` eintragen.
+- Office-Dateien (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf`) werden direkt indexiert, `.pdf` nur mit `pip install pypdf`. Fehlt pypdf, bleiben PDFs als „nicht extrahierbar“ gemeldet, ohne den Build zu stören; `check` bleibt dann für sie ohne Drift, bis sich die Datei ändert oder pypdf installiert wird.
 
 ## 8. Eintrittsblock für den Vault (kopierfertig)
 

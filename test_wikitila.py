@@ -9,6 +9,8 @@ from unittest import mock
 
 import validate_catalog as VC
 import wikitila as W
+import wikitila_extract as EX
+from test_wikitila_extract import TestExtract, make_docx, make_odp, make_ods, make_odt, make_pptx, make_xlsx  # noqa: F401
 from test_wikitila_graph import TestGraph, TestGraphBackend  # noqa: F401  — müssen im Namensraum stehen, damit unittest sie findet
 
 
@@ -1121,9 +1123,9 @@ JSON_CORPUS = {
     "b.md": "# Beta\n\nBeta Notiz über Tomaten auf dem Balkon mit genug Text.\n",   # ohne Frontmatter: lint-Verstoß
     "notiz.txt": "Freitext über Mangold und Rucola im Beet.\n",
 }
-JSON_KEYS = {   # Vertrag (AP 6): additive Änderungen bewusst hier pflegen
-    "build": {"format", "version", "full_rebuild", "files", "changed", "removed", "unreadable", "chunks",
-              "link_edges", "entity_assignments", "seconds"},
+JSON_KEYS = {   # Vertrag (AP 6 / ADR-013): additive Änderungen bewusst hier pflegen
+    "build": {"format", "version", "full_rebuild", "files", "changed", "removed", "unreadable", "unextractable",
+              "chunks", "link_edges", "entity_assignments", "seconds"},
     "status": {"version", "index_format", "format_current", "built", "files", "chunks", "link_edges",
                "entity_assignments", "vectors", "hints", "graph"},
     "search": {"results", "note", "warnings", "answer_status", "unmatched_terms", "top1_missing_terms",
@@ -1131,7 +1133,8 @@ JSON_KEYS = {   # Vertrag (AP 6): additive Änderungen bewusst hier pflegen
                "superseded_in_results", "resolved_by_authority"},
     "coverage": {"term_coverage", "uncovered", "uncovered_hint", "ms"},
     "lint --all": {"checked", "ok", "notes", "violations", "excluded", "unreadable", "files"},
-    "check": {"drift", "index_exists", "format_outdated", "counts", "new_changed", "removed", "unreadable"},   # 0.5.0 (ADR-007)
+    "check": {"drift", "index_exists", "format_outdated", "counts", "new_changed", "removed", "unreadable",
+              "unextractable"},   # 0.5.0 (ADR-007, ADR-013)
 }
 GRAPH_LEER = {"present": False, "documents": 0, "entity_edges": 0, "resolved_entity_edges": 0,   # ohne graph.json
               "only_index": 0, "only_graph": 0}
@@ -2030,6 +2033,202 @@ class TestRankingB010(unittest.TestCase):
             with contextlib.closing(W.require_index(root, cfg)) as c:
                 r = W.search(c, cfg, "Reels Buttons Kampagne frei", 5)["results"]
             self.assertEqual(r[0]["path"], "reels.md")
+
+
+class TestOfficeIntegration(unittest.TestCase):
+    """ADR-013 + AO-1/AO-2/AO-5/AO-6: Office-Standard-Dateitypen im Suchkern, inkrementeller Link-Graph,
+    unextractable vs. unreadable, Maskierung, Authority-Register, Lint-Ausnahme, Doctor-Codes."""
+
+    def test_suche_maskierung_authority_und_lint_auf_office_dateien(self):
+        root = neues_verzeichnis(self)
+        make_docx(
+            root / "01_Preise/Preise_2025.DOCX",
+            title="Preise 2025",
+            paragraphs=[("Heading2", "Starter Tarif"), (None, "Alter Preis 299 EUR. Zugang: sk-abcdefghijklmnopqrstuvwxyz123456")],
+        )
+        make_xlsx(
+            root / "01_Preise/Preise_2026.xlsx",
+            {"Tarife 2026": [["Paket", "Monatspreis", "Kontakt"], ["Starter", "549 EUR", "Team"], ["Pro", "899 EUR", "Team"]]},
+            title="Preisliste 2026",
+        )
+        make_pptx(root / "02_Vertrieb/Pitch.pptx", [("Jahresrabatt", "Bei Vorauszahlung 15 Prozent Nachlass.", "Im Kundengespräch anbieten.")])
+        make_odt(root / "03_Handbuch/Regeln.odt", title="Betriebshandbuch", heading="Datenschutz", body="Der Index bleibt lokal mit Modus 0600.")
+        make_ods(root / "03_Handbuch/Budget.ods", "Serverkosten", [["Dienst", "Kosten"], ["Hosting", "120 EUR"]], repeated_empty_cols=16384)
+        make_odp(root / "03_Handbuch/Ueberblick.odp", [("Architektur", "Kein Vector-Store-Dienst.", "Standardbibliothek genügt.")])
+        (root / "04_Daten").mkdir(parents=True, exist_ok=True)
+        (root / "04_Daten/Export.csv").write_bytes("Produkt;Lagerbestand\r\nKakaobohnen;420\r\n".encode("cp1252"))
+        (root / "04_Daten/Notiz.rtf").write_text(r"{\rtf1\ansi K\u252?ndigungsfrist betr\'e4gt 30 Tage.}", encoding="latin-1")
+        # MS-Office-Sperrdatei muss ignoriert werden (kein unlesbar/beschaedigt)
+        (root / "01_Preise/~$Preise_2025.docx").write_bytes(b"lock-junk")
+        # Authority-Register über Office-Pfade
+        (root / "authority_register.json").write_text(json.dumps({
+            "entries": [{
+                "id": "preise", "scope": "Preise", "canonical": "01_Preise/Preise_2026.xlsx",
+                "authority": "canonical", "verified_at": "2026-12-01", "stale_after": None,
+                "supersedes": ["01_Preise/Preise_2025.DOCX"], "status": "accepted",
+                "authority_confirmed": True, "value": ["549 EUR"],
+            }]
+        }), encoding="utf-8")
+        cfg = W.load_cfg(root)
+        stille(W.cmd_build, root, cfg)
+        with contextlib_closing(W.require_index(root, cfg)) as c:
+            paths = {p for (p,) in c.execute("select path from files")}
+            self.assertIn("01_Preise/Preise_2025.DOCX", paths)   # Großschreibung erkannt
+            self.assertIn("01_Preise/Preise_2026.xlsx", paths)
+            self.assertNotIn("01_Preise/~$Preise_2025.docx", paths)   # Sperrdatei ignoriert
+            self.assertEqual(len(paths), 8)
+            # Authority-Register + Maskierung
+            res = W.search(c, cfg, "Starter Preis EUR", 5)
+            self.assertEqual(res["results"][0]["path"], "01_Preise/Preise_2026.xlsx")
+            self.assertEqual(res["results"][0]["heading"], "Tarife 2026")
+            self.assertTrue(res["results"][0]["canonical"])
+            self.assertTrue(res["resolved_by_authority"])
+            alt = next(h for h in res["results"] if h["path"] == "01_Preise/Preise_2025.DOCX")
+            self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz", alt["snippet"])
+            self.assertIn("[maskiert]", alt["snippet"])
+            # PowerPoint-Notizen + Folien-Überschrift
+            r_ppt = W.search(c, cfg, "Vorauszahlung Kundengespräch", 3)["results"]
+            self.assertEqual(r_ppt[0]["path"], "02_Vertrieb/Pitch.pptx")
+            self.assertEqual(r_ppt[0]["heading"], "Folie 1: Jahresrabatt")
+            # CSV (CP1252) + RTF (Unicode)
+            self.assertEqual(W.search(c, cfg, "Kakaobohnen Lagerbestand", 3)["results"][0]["path"], "04_Daten/Export.csv")
+            self.assertEqual(W.search(c, cfg, "Kündigungsfrist 30 Tage", 3)["results"][0]["path"], "04_Daten/Notiz.rtf")
+            # ODF-Formate
+            self.assertEqual(W.search(c, cfg, "Hosting Serverkosten", 3)["results"][0]["path"], "03_Handbuch/Budget.ods")
+            self.assertEqual(W.search(c, cfg, "Betriebshandbuch Modus 0600", 3)["results"][0]["path"], "03_Handbuch/Regeln.odt")
+            self.assertEqual(W.search(c, cfg, "Architektur Standardbibliothek", 3)["results"][0]["path"], "03_Handbuch/Ueberblick.odp")
+        # Lint nimmt Office-Dateien sauber aus (Exit 0)
+        r_lint_all = cli_utf8("--root", str(root), "lint", "--all", "--json")
+        self.assertEqual(r_lint_all.returncode, 0, r_lint_all.stderr)
+        self.assertEqual(json.loads(r_lint_all.stdout)["checked"], 0)
+        r_lint_one = cli_utf8("--root", str(root), "lint", "01_Preise/Preise_2025.DOCX")
+        self.assertEqual(r_lint_one.returncode, 0)
+        self.assertIn("AUSGENOMMEN", r_lint_one.stdout)
+
+    def test_unveraenderte_office_dateien_werden_nicht_neu_extrahiert(self):
+        """Rohbyte-Hashing (ADR-013): zweiter build und check entpacken unveränderte Office-Dateien nicht."""
+        root = neues_verzeichnis(self)
+        make_docx(root / "dok.docx", paragraphs=[(None, "Verbindliche Lieferzeit beträgt 14 Tage.")])
+        cfg = W.load_cfg(root)
+        stille(W.cmd_build, root, cfg)
+        with mock.patch.object(EX, "extract_file", wraps=EX.extract_file) as spy:
+            stille(W.cmd_build, root, cfg)
+            drift, _, _ = stille(W.cmd_check, root, cfg, argparse.Namespace(json=False))
+            self.assertFalse(drift)
+            self.assertEqual(spy.call_count, 0)
+
+    def test_unextractable_kein_endlos_drift_und_doctor_codes(self):
+        """Fehlendes pypdf, verschlüsselte .docx und Legacy .doc werden gemeldet, erzeugen aber keinen
+        Endlos-Drift in check. Sobald pypdf verfügbar ist, meldet check Drift und build indexiert das PDF."""
+        import types
+        root = neues_verzeichnis(self)
+        make(root, {"basis.md": "# Basis\n\nGrunddokument für den Test des Index.\n"})
+        (root / "bericht.pdf").write_bytes(b"%PDF-1.7\n%stub\n")
+        (root / "geheim.docx").write_bytes(EX.OLE2_SIG + b"\x00" * 32)
+        (root / "alt.doc").write_bytes(b"legacy binary")
+        cfg = W.load_cfg(root)
+
+        with mock.patch.object(EX, "pdf_verfuegbar", return_value=False):
+            b, _ = W._als_json(W.cmd_build, root, cfg)
+            self.assertEqual(b["unextractable"], [
+                {"path": "bericht.pdf", "reason": "fehlendes_paket"},
+                {"path": "geheim.docx", "reason": "verschluesselt"},
+            ])
+            ck, drift = W._als_json(W.cmd_check, root, cfg)
+            self.assertFalse(drift)   # kein Endlos-Drift!
+            self.assertEqual(len(ck["unextractable"]), 2)
+            st, _ = W._als_json(W.cmd_status, root, cfg)
+            self.assertTrue(any("pypdf" in h for h in st["hints"]))
+            self.assertTrue(any("geheim.docx" in h for h in st["hints"]))
+            mf, _ = W._als_json(W.cmd_manifest, root, cfg)
+            self.assertEqual(mf["totals"]["unextractable"], 2)
+            self.assertEqual(mf["unextractable_by_reason"], {"fehlendes_paket": 1, "verschluesselt": 1})
+            doc_j, doc_rc = W._als_json(W.cmd_doctor, root, cfg)
+            self.assertFalse(doc_rc)   # nur Hinweise, kein Befund
+            codes = {f["code"] for f in doc_j["findings"]}
+            self.assertTrue({"OFFICE_PDF_EXTRA_FEHLT", "OFFICE_UNEXTRAHIERBAR", "OFFICE_LEGACY_VORHANDEN"} <= codes)
+
+        # Nachinstallation von pypdf simuliert → check meldet Drift, build indexiert Seite 1
+        fake_pypdf = types.ModuleType("pypdf")
+        class _P:
+            def extract_text(self): return "Quartalsumsatz beträgt 98.400 EUR."
+        class _R:
+            is_encrypted = False
+            metadata = {"/Title": "Quartalsbericht"}
+            pages = [_P()]
+            def __init__(self, _p): pass
+        fake_pypdf.PdfReader = _R
+        with mock.patch.object(EX, "pdf_verfuegbar", return_value=True), \
+             mock.patch.dict(sys.modules, {"pypdf": fake_pypdf}):
+            ck2, drift2 = W._als_json(W.cmd_check, root, cfg)
+            self.assertTrue(drift2)
+            self.assertIn("bericht.pdf", ck2["new_changed"])
+            stille(W.cmd_build, root, cfg)
+            with contextlib_closing(W.require_index(root, cfg)) as c:
+                res = W.search(c, cfg, "Quartalsumsatz 98.400", 3)["results"]
+                self.assertEqual(res[0]["path"], "bericht.pdf")
+                self.assertEqual(res[0]["heading"], "Seite 1")
+
+    def test_unicode_bindestrich_und_inkrementeller_link_graph(self):
+        """AO-1 + B-011/AO-6: Suche mit En-Dash findet ADR-001; inkrementeller Link-Graph aktualisiert
+        nur geänderte Dateien und liefert identische Kanten wie ein Vollneubau."""
+        root = neues_verzeichnis(self)
+        make(root, {
+            "00_PM/ADR/ADR-001-Preise.md": "# ADR-001 Preise\n\nFestlegung der Preisstufen.\n",
+            "notiz.md": "# Notiz\n\nAllgemeiner Text ohne Querverweis auf andere Dateien.\n",
+        })
+        make_docx(root / "plan.docx", paragraphs=[(None, "Details stehen in ADR\u2013001 und notiz.md.")])
+        cfg = W.load_cfg(root)
+        stille(W.cmd_build, root, cfg)
+        with contextlib_closing(W.require_index(root, cfg)) as c:
+            r = W.search(c, cfg, "ADR\u2013001 Preisstufen", 3)["results"]
+            self.assertEqual(r[0]["path"], "00_PM/ADR/ADR-001-Preise.md")
+            edges1 = set(c.execute("select a, b from links"))
+            self.assertIn(("plan.docx", "00_PM/ADR/ADR-001-Preise.md"), edges1)
+            self.assertIn(("plan.docx", "notiz.md"), edges1)
+
+        # Inhalt einer bestehenden Datei ändern: inkrementeller Pfad (ohne Neu-Extraktion von plan.docx)
+        (root / "notiz.md").write_text("# Notiz\n\nVerweist nun auf ADR-001 und plan.docx.\n", encoding="utf-8")
+        with mock.patch.object(EX, "extract_file", wraps=EX.extract_file) as spy:
+            stille(W.cmd_build, root, cfg)
+            self.assertEqual(spy.call_count, 0)   # plan.docx nicht erneut extrahiert!
+        with contextlib_closing(W.require_index(root, cfg)) as c:
+            inc_edges = set(c.execute("select a, b from links"))
+            self.assertIn(("notiz.md", "00_PM/ADR/ADR-001-Preise.md"), inc_edges)
+            # Vergleich mit Vollneubau: exakt dieselben Kanten
+            c.execute("delete from meta where k='format'")
+            c.commit()
+        stille(W.cmd_build, root, cfg)
+        with contextlib_closing(W.require_index(root, cfg)) as c:
+            full_edges = set(c.execute("select a, b from links"))
+        self.assertEqual(inc_edges, full_edges)
+
+    def test_passage_widen_opt_in_kontext_und_dokumentreihenfolge(self):
+        """AO-2: Mit passage_widen = 1 werden angrenzende Nachbar-Chunks überlappungsfrei in
+        Dokumentreihenfolge geliefert und mit context=True markiert; Vorgabe 0 ändert nichts."""
+        root = neues_verzeichnis(self)
+        make(root, {
+            "vertrag.md": (
+                "# Vertrag\n\n"
+                "## Abschnitt 1\n\nVorbemerkung zum Geltungsbereich des Rahmenvertrags in Europa.\n\n"
+                "## Abschnitt 2\n\nDie Kündigungsfrist für das Spezialpaket beträgt exakt 42 Tage.\n\n"
+                "## Abschnitt 3\n\nNach Ablauf der Frist verlängert sich der Vertrag automatisch um ein Jahr.\n"
+            ),
+        })
+        cfg0 = W.load_cfg(root)
+        stille(W.cmd_build, root, cfg0)
+        cfg1 = W.merge(cfg0, {"rank": {"passage_widen": 1}})
+        with contextlib_closing(W.require_index(root, cfg0)) as c:
+            r0 = W.search(c, cfg0, "Spezialpaket 42 Tage", 3)["results"][0]
+            r1 = W.search(c, cfg1, "Spezialpaket 42 Tage", 3)["results"][0]
+        self.assertEqual(len(r0["passages"]), 1)
+        self.assertNotIn("context", r0["passages"][0])
+        # Mit passage_widen=1: Abschnitt 1 (context), Abschnitt 2 (Treffer), Abschnitt 3 (context) in Dokumentreihenfolge
+        self.assertEqual([p["heading"] for p in r1["passages"]], ["Abschnitt 1", "Abschnitt 2", "Abschnitt 3"])
+        self.assertTrue(r1["passages"][0].get("context"))
+        self.assertNotIn("context", r1["passages"][1])
+        self.assertTrue(r1["passages"][2].get("context"))
+        self.assertEqual(r1["heading"], "Abschnitt 2")   # Primärtreffer bleibt heading/snippet
 
 
 def contextlib_closing(c):

@@ -10,9 +10,10 @@ LLM-Wikitila is a **local, evidence-oriented hybrid**: deterministic full-text s
 
 | Component | Role | Technique |
 |---|---|---|
-| **Search core** | Full-text ranking | SQLite FTS5 / BM25, stem-prefix, weights title 6 · heading 3 · body 1; section → file mapping in the indexed `chunks` table (ADR-002) |
+| **Search core** | Full-text ranking | SQLite FTS5 / BM25, stem-prefix, Unicode/hyphen normalisation, weights title 6 · heading 3 · body 1; section → file mapping in the indexed `chunks` table (ADR-002) |
+| **Office extraction** | direct text extraction (ADR-013) | `wikitila_extract.py`: `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf` pure standard library; `.pdf` optional via `pypdf`; raw-byte hashing |
 | **Filename** | Makes identifiers findable (ADR numbers etc.) | Filename stem is indexed + small boost |
-| **Link graph** | Deterministic links | Filenames, wikilinks, Markdown links, ADR numbers — no LLM |
+| **Link graph** | Deterministic links | Filenames (including Office), wikilinks, Markdown links, ADR numbers — incremental, no LLM (B-011) |
 | **Entity graph** | Small ranking boost | Graphify entities (document → entity), weight 0.05 |
 | **Authority register** | Canonical source, supersession, validity | `authority_register.json` (owner-curated) |
 | **Answer gate** | Four answer statuses + abstention signals | model-free, deterministic |
@@ -52,8 +53,9 @@ wikitila.py check · doctor · init
 - **Operator errors are not an answer status.** A question without search terms (empty or stop words only) exits with 2 instead of a seemingly valid `nicht_belegt` (ADR-003). A locked index ("another build is still running") gets its own message.
 - These changes do not raise the index format: an upgrade costs only the incremental build (ADR-006).
 - **Signals instead of text (ADR-007).** `check` exits 1 on drift and returns its lists as JSON; `doctor` exits 1 on an issue. Every degraded state has an exit code, a JSON field or a warning — a finding that exists only in the text counts as not signalled.
-- **One scope for index and graph (ADR-011).** Hidden files and folders (name starting with a dot) are outside the index by default; `[corpus] include_hidden` takes individual names back. Before, a deleted note in `.trash/` answered as `belegt`.
+- **One scope for index and graph (ADR-011, ADR-013).** Hidden files and folders (name starting with a dot) are outside the index by default; `[corpus] include_hidden` takes individual names back. Before, a deleted note in `.trash/` answered as `belegt`. Office files in scope are read by both `wikitila.py` and `wikitila_graph.py` via `wikitila_extract.py`; deterministically unextractable files (`fehlendes_paket`, `verschluesselt`, `beschaedigt`, `leer_extrahierbar`) are reported separately from I/O errors (`unreadable`) and do not cause endless drift in `check`.
 - **Index file for the owner only.** `build` sets mode 0600 on POSIX; the file contains full text.
+- **Prompt-injection fencing in the graph.** `wikitila_graph.py` wraps document contents in `<document>` tags (escaping inner closing tags) so external Office/PDF files remain isolated as source data. Optionally, `wikitila_graph.py build --consolidate` deterministically merges multi-word entities of the same type.
 
 ## Graph interface
 

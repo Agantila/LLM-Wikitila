@@ -5,7 +5,7 @@ Wer LLM-Wikitila in einem fremden Ordner **installieren oder betreiben** soll, l
 
 ## 1. Projekt in einem Satz
 
-Lokale, belegbare Suche plus Wissensgraph für Markdown-Ordner: SQLite FTS5/BM25, deterministischer Link-Graph, Authority-Register und ein modellfreier Antwortvertrag mit vier Status. Laufzeit nur Python-Standardbibliothek (≥ 3.11).
+Lokale, belegbare Suche plus Wissensgraph für Projekt-Ordner (Markdown, Text und Office-Standard-Dateitypen): SQLite FTS5/BM25, deterministischer inkrementeller Link-Graph, Authority-Register und ein modellfreier Antwortvertrag mit vier Status. Laufzeit nur Python-Standardbibliothek (≥ 3.11); `.pdf` optional über `pypdf`.
 
 ## 2. Sitzungsprotokoll (Pflicht)
 
@@ -32,7 +32,7 @@ Begründung: [ADR-001](pm/adr/ADR-001-verbindliche-designentscheidungen.md) und 
 
 - Kein Vector-Store-Dienst. Embedding ist optional und aus.
 - Kein Modell im Laufzeitpfad (Decision-Modelle wurden gemessen schlechter).
-- Scope = `.md`/`.txt`. Alles andere wird im Source-Manifest als Ausschluss geführt.
+- Scope = `.md`, `.txt` und Office-Standard-Dateitypen (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf` nur Standardbibliothek; `.pdf` optional über `pypdf`), konfigurierbar über `[corpus] include_ext` ([ADR-013](pm/adr/ADR-013-office-dateitypen-im-scope.md)). Alles andere (inkl. Legacy-Binärformate `.doc`/`.xls`/`.ppt`) führt das Source-Manifest als Ausschluss; deterministisch nicht extrahierbare Dateien (`unextractable`) werden getrennt von I/O-Fehlern (`unreadable`) gemeldet und erzeugen keinen Endlos-Drift in `check`.
 - Authority-Register: Nur der Mensch setzt `authority_confirmed: true`.
 - `score` ist ein RRF-Rangwert, keine Konfidenz. Vier Antwortstatus; „nicht_belegt“ heißt nicht „existiert nicht“.
 - `mask_secrets` ist standardmäßig an und gilt für **alle** Textfelder der Ausgabe. Der Index enthält Volltext und bleibt lokal (`.wikitila/`).
@@ -102,11 +102,13 @@ type: decision | learning | pitfall | reference
 | Datei | Zweck |
 |---|---|
 | `wikitila.py` | init · build · search · coverage · status · manifest · check · doctor · eval · lint · embed |
-| `wikitila_graph.py` | optionale Graphify-Extraktion (Ollama oder OpenAI-kompatibel), Graph-Aufbau, `migrate-cache` |
+| `wikitila_extract.py` | Stdlib-Textextraktion für Office (OOXML, ODF, CSV/TSV, RTF), optionales `.pdf` (`pypdf`), Sicherheitsgrenzen |
+| `wikitila_graph.py` | optionale Graphify-Extraktion (Ollama oder OpenAI-kompatibel, `<document>`-Fencing), Graph-Aufbau (`--consolidate`), `migrate-cache` |
 | `validate_catalog.py` | Messung auf fünf Ebenen, Ziele je Vault, `--explain`, `--sweep-gate`, `--split` |
 | `test_wikitila.py` | Unit-Tests auf synthetischem Korpus (eine Gate-Datei) |
+| `test_wikitila_extract.py` | Synthetische Office-/PDF-Tests für `wikitila_extract.py`, von `test_wikitila.py` geladen |
 | `test_wikitila_graph.py` | Tests für `wikitila_graph.py` mit Stubs, von `test_wikitila.py` geladen |
-| `tools/bench.py` | Perf-Messung auf synthetischen Korpora (100 · 1.000 · 10.000 Dateien), zur Release-Checkliste |
+| `tools/bench.py` | Perf-Messung auf synthetischen Korpora (100 · 1.000 · 10.000 Dateien, `--mixed` für Office), zur Release-Checkliste |
 | `install.sh`, `wikitila`, `wikitila.cmd` | Installer (Hülle um `init`) und Wrapper, wählen den Interpreter selbst (`PYTHON` → `python3` → `python` → `py -3`) |
 | `pyproject.toml` | Python-Paket, vorbereitet und nicht veröffentlicht (Konsolen-Einstiege) |
 | `requirements-optional.txt` | gepinnte optionale Abhängigkeiten des Graphen |

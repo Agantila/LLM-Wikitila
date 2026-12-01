@@ -15,7 +15,9 @@ Work in this order and ASK about every open point before writing:
 
 1. ROOT & SCOPE
    - Which folder is the canonical vault? (Default: the current folder.)
-   - Which file types? (Default .md/.txt; everything else counts as an exclusion in the manifest.)
+   - Which file types? (Default: .md, .txt plus the standard Office formats .docx/.xlsx/.pptx/.odt/.ods/.odp/.csv/.tsv/.rtf
+     with zero extra packages, and .pdf with optional `pip install pypdf`; legacy binary formats .doc/.xls/.ppt count as
+     exclusions in the manifest. An existing wikitila.toml keeps its configured include_ext until it is extended there.)
    - What must go? → create/maintain .graphifyignore (node_modules, third-party code, copies, archives).
    - Hidden folders (name starting with a dot: .trash, .obsidian, .wikitila-parts …) are not in
      the index by default — deleted notes must not answer. Put only what search really needs into
@@ -119,6 +121,8 @@ STEP 2 — INDEX & VERIFICATION:
 - wikitila.py --root <folder> build   (rebuilds completely when the index format changed; status shows it beforehand)
   Check the number “removed” in the build report: hidden folders are no longer in the index
   since 0.5.0 — set [corpus] include_hidden if needed, or create the folder visibly.
+  The build report also names PDFs without installed pypdf and encrypted, damaged or textless Office files
+  („unextractable“) — install pypdf or repair the file, then build.
 - wikitila.py --root <folder> manifest
 - wikitila.py --root <folder> check    (exit 0 = current; exit 1 = drift → build again)
 - wikitila.py --root <folder> doctor   (no BEFUND)
@@ -231,6 +235,7 @@ python3 wikitila_graph.py run --backend openai --url https://api.provider.exampl
 - The index contains full text → `.wikitila/` stays in `.gitignore`.
 - Since 0.5.0 `check` exits 1 on drift (before: 0 and text only) — adjust scripts that expect 0.
 - Hidden folders are not in the index since 0.5.0. A generator folder like `.wikitila-parts/` drops out of the index as „removed“ on the first `build`: create it visibly or add it to `[corpus] include_hidden`.
+- Office files (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf`) are indexed directly; `.pdf` only with `pip install pypdf`. Without pypdf, PDFs stay reported as „unextractable“ without disturbing the build; `check` shows no drift for them until the file changes or pypdf is installed.
 
 ## 8. Entry block for the vault (ready to paste)
 

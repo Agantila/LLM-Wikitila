@@ -36,13 +36,16 @@ classifiers = [
     "Topic :: Text Processing :: Indexing",
 ]
 
+[project.optional-dependencies]
+pdf = ["pypdf>=5,<7"]
+
 [project.scripts]
 llm-wikitila = "wikitila:main"
 llm-wikitila-graph = "wikitila_graph:main"
 llm-wikitila-validate = "validate_catalog:main"
 
 [tool.setuptools]
-py-modules = ["wikitila", "wikitila_graph", "validate_catalog"]
+py-modules = ["wikitila", "wikitila_extract", "wikitila_graph", "validate_catalog"]
 
 [tool.setuptools.dynamic]
 version = {attr = "wikitila.__version__"}

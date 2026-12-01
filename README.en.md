@@ -2,7 +2,7 @@
 
 **Fast, evidence-backed search + local knowledge graph for any project folder** — no vector store, no cloud, no model in the runtime path.
 
-LLM-Wikitila makes a project folder (second brain, documentation folder, Markdown vault) searchable in seconds and returns **evidence-backed answers instead of mere hits**: file, heading, and the original passage, with authority, supersession, and freshness checks. An optional local knowledge graph (Graphify + a small local model) adds navigation and cross-references — it is never the source of truth for answers.
+LLM-Wikitila makes a project folder (second brain, documentation folder, Markdown vault) searchable in seconds and returns **evidence-backed answers instead of mere hits**: file, heading, and the original passage, with authority, supersession, and freshness checks. Beyond Markdown and plain text, **standard Office file types are indexed directly** — Word, Excel, PowerPoint (`.docx`/`.xlsx`/`.pptx`), LibreOffice (`.odt`/`.ods`/`.odp`), CSV/TSV, and RTF with zero extra dependencies, and PDF with the optional `pypdf` package. An optional local knowledge graph (Graphify + a small local model) adds navigation and cross-references — it is never the source of truth for answers.
 
 > Deutsche Version: [README.md](README.md)
 
@@ -52,7 +52,8 @@ For AI agents: [docs/agentic-setup.en.md](docs/agentic-setup.en.md) — installa
 ```
 LLM-Wikitila/
 ├── wikitila.py                # Main tool: init · build · search · coverage · status · manifest · check · lint · doctor · eval · embed
-├── wikitila_graph.py          # Optional: Graphify extraction (Ollama or OpenAI-compatible, no thinking), migrate-cache
+├── wikitila_extract.py        # Office/PDF text extraction (OOXML, ODF, CSV/TSV, RTF pure stdlib; PDF optional via pypdf)
+├── wikitila_graph.py          # Optional: Graphify extraction (Ollama or OpenAI-compatible, no thinking), migrate-cache, --consolidate
 ├── validate_catalog.py        # Validation against a question catalog (5 levels, targets per vault, split, sweep)
 ├── test_wikitila.py           # Unit tests (synthetic corpus, no network/Ollama)
 ├── install.sh, wikitila, wikitila.cmd  # installer (shell around `init`) and wrappers; select the interpreter themselves
@@ -84,8 +85,9 @@ Source: [diagrams/stack-komposition.en.excalidraw](diagrams/stack-komposition.en
 
 | Component | Requirement | Required? |
 |---|---|---|
-| Python | **≥ 3.11** (standard library suffices for search) | yes |
+| Python | **≥ 3.11** (standard library suffices for search + `.md`/`.txt`/OOXML/ODF/CSV/TSV/RTF) | yes |
 | SQLite with FTS5 | included in Python ≥ 3.11 | yes |
+| `pypdf` (`pip install pypdf`, pinned in `requirements-optional.txt`) | only for `.pdf` text extraction (pure Python, BSD license) | optional |
 | Ollama + `maternion/ling-3.0-tiny:8b` | only for the knowledge graph | optional |
 | Graphify package (`python3 -m pip install -r requirements-optional.txt`, pinned: `graphifyy==0.4.16`, `networkx==3.6.1`) | only for the knowledge graph | optional |
 | `embeddinggemma:latest` (Ollama) + `numpy` | only for optional embeddings | optional |

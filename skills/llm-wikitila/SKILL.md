@@ -6,7 +6,7 @@ license: MIT
 
 # LLM-Wikitila: fast, evidence-backed search and local graph
 
-Tools: `wikitila.py` (init/build/search/coverage/status/manifest/check/lint/doctor/eval/embed), `wikitila_graph.py` (Graphify extraction, Ollama or OpenAI-compatible, `migrate-cache`), `validate_catalog.py` (validation, split, sweep). Docs: `docs/` (German + English). Agent rules: `AGENTS.md` / `docs/agentic-setup.en.md`.
+Tools: `wikitila.py` (init/build/search/coverage/status/manifest/check/lint/doctor/eval/embed), `wikitila_extract.py` (stdlib Office extraction: `.docx`/`.xlsx`/`.pptx`/`.odt`/`.ods`/`.odp`/`.csv`/`.tsv`/`.rtf`; optional `.pdf` via `pypdf`), `wikitila_graph.py` (Graphify extraction with `<document>` fencing, Ollama or OpenAI-compatible, `migrate-cache`, `--consolidate`), `validate_catalog.py` (validation, split, sweep). Docs: `docs/` (German + English). Agent rules: `AGENTS.md` / `docs/agentic-setup.en.md`.
 
 ## When to load
 

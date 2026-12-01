@@ -24,6 +24,8 @@ import argparse, contextlib, fnmatch, hashlib, io, json, math, os, re, sys, time
 from collections import defaultdict
 from pathlib import Path
 
+import wikitila_extract as EX
+
 try:
     import sqlite3
 except ImportError:  # Python ohne _sqlite3 (z. B. selbst gebautes pyenv) — main meldet das verständlich
@@ -35,10 +37,10 @@ except ModuleNotFoundError:  # Python < 3.11
     tomllib = None
 
 __version__ = "0.4.1"
-MAX_FILE_BYTES = 600_000   # Dateien darüber werden übersprungen (Bytes, in build/check/manifest gleich)
+MAX_FILE_BYTES = 600_000   # Vorgabe für Textdateien (Bytes); Binärcontainer über [corpus] max_binary_bytes
 # Indexformat (ADR-006): erhöhen, sobald sich ändert, was build aus einer unveränderten Datei
-# erzeugt (Parsing, Chunking, Felder). Ein abweichender Wert erzwingt beim nächsten build einen Vollneubau.
-INDEX_FORMAT = "3"
+# erzeugt (Parsing, Chunking, Felder, Hash). Ein abweichender Wert erzwingt beim nächsten build einen Vollneubau.
+INDEX_FORMAT = "4"
 FM_RE = re.compile(r"---[ \t]*\n(?:(.*?)\n)??---[ \t]*(?:\n|\Z)", re.S)   # Frontmatter-Block (auch leer, auch am Dateiende)
 FM_KEY_RE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_\-]*):\s*(.*)$")
 
@@ -48,14 +50,18 @@ class WikitilaError(Exception):
 
 
 DEFAULTS = {
-    "corpus": {"include_ext": [".md", ".txt"], "ignore_file": ".graphifyignore", "extra_ignore": [".wikitila/", "graphify-out/"],
-               "include_hidden": []},   # versteckte Einträge sind standardmäßig aus (ADR-011)
+    "corpus": {"include_ext": [".md", ".txt", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".csv", ".tsv", ".rtf", ".pdf"],
+               "ignore_file": ".graphifyignore", "extra_ignore": [".wikitila/", "graphify-out/", "~$*"],
+               "include_hidden": [],   # versteckte Einträge sind standardmäßig aus (ADR-011)
+               "max_file_bytes": MAX_FILE_BYTES, "max_binary_bytes": 26_214_400, "max_extracted_chars": 600_000},
     "index": {"db": ".wikitila/index.db", "max_chunk_chars": 450, "min_chunk_chars": 40},
     "rank": {"filename_boost": 0.004, "graph_weight": 0.05, "graph_top": 3, "rrf_k": 60, "stem_prefix": True,
              "superseded_factor": 0.8, "chunks_per_file": 1,
              # Antwort-Tor-Regel (ADR-008), Opt-in: abstain_min_len 0 schaltet sie aus. Sonst: ein im Index
              # unbekannter Begriff ab dieser Länge plus Term-Abdeckung unter abstain_max_coverage ergibt nicht_belegt.
-             "abstain_min_len": 0, "abstain_max_coverage": 0.5},
+             "abstain_min_len": 0, "abstain_max_coverage": 0.5,
+             # Kontext-Erweiterung (AO-2, Opt-in): 0 = aus; N = ±N angrenzende Chunks derselben Datei überlappungsfrei anfügen.
+             "passage_widen": 0},
     "graph": {"use_links": True, "use_graphify": True, "graphify_json": "graphify-out/graph.json",
               "entity_max_docs": 40},
     "embedding": {"enabled": False, "model": "embeddinggemma:latest", "url": "http://localhost:11434"},
@@ -183,6 +189,9 @@ def check_cfg(over: dict, src: Path) -> None:
         raise WikitilaError(f"Konfiguration fehlerhaft: {src}: rank.chunks_per_file muss ≥ 1 sein")
     if over.get("index", {}).get("max_chunk_chars", 1) < 1:
         raise WikitilaError(f"Konfiguration fehlerhaft: {src}: index.max_chunk_chars muss ≥ 1 sein")
+    for k in ("max_file_bytes", "max_binary_bytes", "max_extracted_chars"):
+        if over.get("corpus", {}).get(k, 1) < 1:
+            raise WikitilaError(f"Konfiguration fehlerhaft: {src}: corpus.{k} muss ≥ 1 sein")
 
 
 def load_cfg(root: Path) -> dict:
@@ -272,10 +281,10 @@ def versteckt_ok(name: str, cfg: dict) -> bool:
 
 
 def walk(root: Path, cfg: dict, unreadable: list | None = None):
-    """Dateien im Scope (include_ext, nicht ignoriert, nicht versteckt, nicht außerhalb des Ordners verlinkt).
-    unreadable: erhält die Ordner, die os.walk nicht öffnen konnte."""
+    """Dateien im Scope (include_ext groß-/kleinschreibungsunabhängig, nicht ignoriert, nicht versteckt,
+    nicht außerhalb des Ordners verlinkt). unreadable: erhält die Ordner, die os.walk nicht öffnen konnte."""
     pats = load_ignore(root, cfg)
-    exts = tuple(cfg["corpus"]["include_ext"])
+    exts = tuple(e.lower() for e in cfg["corpus"]["include_ext"])
     for r, dirs, files in os.walk(root, onerror=_on_walk_error(root, unreadable)):
         rr = os.path.relpath(r, root).replace(os.sep, "/")
         rr = "" if rr == "." else rr
@@ -283,12 +292,22 @@ def walk(root: Path, cfg: dict, unreadable: list | None = None):
                    and not ignored((rr + "/" + d).lstrip("/"), pats)]
         for n in files:
             rel = (rr + "/" + n).lstrip("/")
-            if versteckt_ok(n, cfg) and n.endswith(exts) and not ignored(rel, pats) and inside_root(root, rel):
+            if versteckt_ok(n, cfg) and n.lower().endswith(exts) and not ignored(rel, pats) and inside_root(root, rel):
                 yield rel
 
 
+def _size_limit(rel: str, cfg: dict | None = None) -> int:
+    """Größengrenze für rel: Binärcontainer nutzen max_binary_bytes, Textdateien max_file_bytes (bzw. MAX_FILE_BYTES)."""
+    ext = Path(rel).suffix.lower()
+    corpus = (cfg or {}).get("corpus") or {}
+    if ext in EX.BINARY_EXTS:
+        return int(corpus.get("max_binary_bytes", 26_214_400))
+    cfg_lim = int(corpus.get("max_file_bytes", MAX_FILE_BYTES))
+    return MAX_FILE_BYTES if cfg_lim == DEFAULTS["corpus"]["max_file_bytes"] else cfg_lim
+
+
 def read_source(root: Path, rel: str) -> tuple[str | None, str | None]:
-    """Liest eine Quelldatei: (text, None) oder (None, Grund) mit Grund „zu_gross“ (Scope-Ausschluss,
+    """Liest eine Text-Quelldatei: (text, None) oder (None, Grund) mit Grund „zu_gross“ (Scope-Ausschluss,
     vor dem Lesen geprüft) oder „unlesbar“ (ADR-012: letzter Indexstand bleibt)."""
     p = root / rel
     try:
@@ -297,6 +316,57 @@ def read_source(root: Path, rel: str) -> tuple[str | None, str | None]:
         return p.read_text(encoding="utf-8", errors="ignore"), None
     except OSError:
         return None, "unlesbar"
+
+
+_ORIG_READ_SOURCE = read_source
+
+
+def source_fingerprint(root: Path, rel: str, cfg: dict) -> tuple[str | None, str | None]:
+    """Rohbyte-SHA-1 ohne Entpacken (ADR-013): schnell für check und unveränderte Dateien im build.
+    Wenn Tests `read_source` patchen, wird der Patch respektiert."""
+    if read_source is not _ORIG_READ_SOURCE:
+        raw, why = read_source(root, rel)
+        if raw is None:
+            return None, why
+        return hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest(), None
+    return EX.hash_file(root / rel, _size_limit(rel, cfg))
+
+
+def extract_source(root: Path, rel: str, cfg: dict) -> tuple[dict | None, str | None]:
+    """Liest und normalisiert eine Datei für build: liefert ({title, description, status, superseded_by, body, raw_text}, None)
+    oder (None, grund). Markdown/Text über parse_doc, Office/PDF über wikitila_extract."""
+    ext = Path(rel).suffix.lower()
+    if ext not in EX._EXTRACTORS:
+        if read_source is not _ORIG_READ_SOURCE:
+            raw, why = read_source(root, rel)
+        else:
+            p = root / rel
+            try:
+                if p.stat().st_size > _size_limit(rel, cfg):
+                    raw, why = None, "zu_gross"
+                else:
+                    raw, why = p.read_text(encoding="utf-8", errors="ignore"), None
+            except OSError:
+                raw, why = None, "unlesbar"
+        if raw is None:
+            return None, why
+        fm, body = parse_doc(raw)
+        mt = re.search(r"^#\s+(.+)$", body, re.M)
+        base = fm.get("title") or (mt.group(1).strip() if mt else Path(rel).stem)
+        return {"title": base, "description": fm.get("description", ""), "status": fm.get("status", ""),
+                "superseded_by": fm.get("superseded_by", ""), "body": body, "raw_text": raw}, None
+    doc, why = EX.extract_file(
+        root / rel,
+        max_file_bytes=_size_limit("a.txt", cfg),
+        max_binary_bytes=int(cfg["corpus"]["max_binary_bytes"]),
+        max_extracted_chars=int(cfg["corpus"]["max_extracted_chars"]),
+    )
+    if doc is None:
+        return None, why
+    mt = re.search(r"^#\s+(.+)$", doc.body, re.M)
+    base = doc.title or (mt.group(1).strip() if mt else Path(rel).stem)
+    return {"title": base, "description": doc.description, "status": "", "superseded_by": "",
+            "body": doc.body, "raw_text": doc.body}, None
 
 
 def retained(known: dict, seen: set, unreadable: list[str]) -> set:
@@ -376,6 +446,9 @@ def _schema(c) -> None:
     create virtual table if not exists t using fts5(title, head, body, path unindexed, tokenize='unicode61 remove_diacritics 2');
     create table if not exists links(a text, b text);
     create index if not exists links_a on links(a);
+    create table if not exists link_refs(src text, dst text);
+    create index if not exists link_refs_src on link_refs(src);
+    create index if not exists link_refs_dst on link_refs(dst);
     create table if not exists ent(doc text, entity text, label text, n integer);
     create index if not exists ent_doc on ent(doc); create index if not exists ent_e on ent(entity);
     create table if not exists emb(cid integer primary key, h text, vec blob);
@@ -404,6 +477,17 @@ def unreadable_entries(c) -> list[str]:
     except ValueError:
         v = []
     return v if isinstance(v, list) else []
+
+
+def unextractable_entries(c) -> dict[str, dict]:
+    """meta.unextractable (ADR-013): {pfad: {"sha": ..., "reason": ...}} für deterministisch nicht
+    extrahierbare Dateien (fehlendes_paket, verschluesselt, beschaedigt, leer_extrahierbar)."""
+    row = c.execute("select v from meta where k='unextractable'").fetchone()
+    try:
+        v = json.loads(row[0]) if row else {}
+    except ValueError:
+        v = {}
+    return v if isinstance(v, dict) else {}
 
 
 def chunk_ids(c, path: str) -> list[int]:
@@ -475,51 +559,160 @@ def _doc_entity(na: dict | None, nb: dict | None) -> tuple[dict, dict] | None:
     return (na, nb) if na.get("file_type") == "document" and _is_entity(nb) else None
 
 
+# ---------- Link-Graph (inkrementell, B-011 / AO-6) ----------
+_REF_EXT_RE = re.compile(r"[\w\-]+\.(?:md|txt|docx|xlsx|pptx|odt|ods|odp|csv|tsv|rtf|pdf)\b", re.I)
+_MD_LINK_RE = re.compile(r"\]\(([^)#\s]+\.(?:md|txt|docx|xlsx|pptx|odt|ods|odp|csv|tsv|rtf|pdf))", re.I)
+
+
+def _link_maps(paths: set[str]) -> tuple[dict[str, list[str]], dict[int, str]]:
+    """Basename-Karte (case-insensitive) und ADR-Nummer→Pfad-Karte für den Link-Graph."""
+    base: dict[str, list[str]] = defaultdict(list)
+    adr: dict[int, str] = {}
+    for p in sorted(paths):
+        bn = os.path.basename(p)
+        base[bn.lower()].append(p)
+        m = re.search(r"ADR-0?(\d+)", bn)
+        if m and "/ADR/" in p:
+            adr[int(m.group(1))] = p
+    return base, adr
+
+
+def _extract_link_targets(path: str, text: str, base: dict[str, list[str]], adr: dict[int, str]) -> set[str]:
+    """Deterministische Link-Ziele einer Datei: Wikilinks, Markdown-Links, Dateinamen (inkl. Office), ADR-Nummern."""
+    norm = EX.normalize_text(text)
+    refs = set()
+    for m in re.finditer(r"\[\[([^\]|#]+)", norm):
+        x = os.path.basename(m.group(1).strip())
+        refs.add((x if "." in x else x + ".md").lower())
+    for m in _MD_LINK_RE.finditer(norm):
+        refs.add(os.path.basename(m.group(1)).lower())
+    for m in _REF_EXT_RE.finditer(norm):
+        refs.add(m.group(0).lower())
+    tg = set()
+    for r in refs:
+        cand = base.get(r, [])
+        if 0 < len(cand) <= 2:
+            tg.update(cand)
+    for m in re.finditer(r"ADR-0?(\d+)", norm):
+        if int(m.group(1)) in adr:
+            tg.add(adr[int(m.group(1))])
+    tg.discard(path)
+    return tg
+
+
+def _doc_text_from_db(c, path: str) -> str:
+    """Liest den indexierten Text einer unveränderten Datei aus SQLite (spart erneutes Entpacken von Office/PDF)."""
+    rows = c.execute("select t.body from chunks ch join t on t.rowid=ch.cid where ch.path=? order by ch.cid", (path,))
+    return "\n".join(r[0] for r in rows)
+
+
+def _update_links(c, cfg: dict, known_paths: set[str], present: set[str],
+                  changed_texts: dict[str, str], gone: list[str], full_rebuild: bool) -> None:
+    """Aktualisiert den Link-Graph inkrementell (B-011 / AO-6):
+    - Keine Datei geändert/entfernt und Link-Graph bereits aktuell → 0 Arbeit.
+    - Nur Inhalte bestehender Dateien geändert (Dateibestand unverändert) → nur link_refs der
+      geänderten Dateien neu berechnen und symmetrische Kanten in SQL ableiten.
+    - Neuer oder entfernter Dateipfad (Basename- oder ADR-Karte geändert) oder Vollneubau →
+      Vollaufbau über changed_texts + SQLite-Chunks (ohne erneutes Entpacken unveränderter Binärdateien)."""
+    if not cfg["graph"]["use_links"]:
+        c.execute("delete from link_refs")
+        c.execute("delete from links")
+        return
+    links_synced = c.execute("select v from meta where k='links_ready'").fetchone() is not None
+    if not full_rebuild and links_synced and not changed_texts and not gone:
+        return
+    base, adr = _link_maps(present)
+    same_set = (not full_rebuild) and links_synced and (present == known_paths) and not gone
+    if same_set:
+        for p in changed_texts:
+            c.execute("delete from link_refs where src=?", (p,))
+        new_refs = [(p, dst) for p, txt in changed_texts.items()
+                    for dst in _extract_link_targets(p, txt, base, adr)]
+        if new_refs:
+            c.executemany("insert into link_refs values (?,?)", new_refs)
+    else:
+        c.execute("delete from link_refs")
+        all_refs = []
+        for p in present:
+            txt = changed_texts.get(p)
+            if txt is None:
+                txt = _doc_text_from_db(c, p)
+            for dst in _extract_link_targets(p, txt, base, adr):
+                all_refs.append((p, dst))
+        if all_refs:
+            c.executemany("insert into link_refs values (?,?)", all_refs)
+    c.execute("delete from links")
+    c.execute("""
+        insert into links(a, b)
+        select distinct a, b from (
+            select src as a, dst as b from link_refs
+            union
+            select dst as a, src as b from link_refs
+        )
+    """)
+    c.execute("insert or replace into meta values ('links_ready', '1')")
+
+
 # ---------- build ----------
 def cmd_build(root: Path, cfg: dict, a=None):
     t0 = time.time()
     db = root / cfg["index"]["db"]
     neu = not db.exists()
     c = connect(root, cfg)
+    c.execute("pragma temp_store = memory")
     hinweis_rechte = sichere_indexdatei(db, neu)
     if hinweis_rechte:
         print(f"Hinweis: {hinweis_rechte}", file=sys.stderr)
     known = {p: s for p, s in c.execute("select path, sha from files")}
+    known_unex = unextractable_entries(c)
     fmt = index_format(c)
-    full_rebuild = bool(known) and fmt != INDEX_FORMAT   # ein erster Build verwirft nichts und ist keiner
+    full_rebuild = bool(known or known_unex) and fmt != INDEX_FORMAT   # ein erster Build verwirft nichts und ist keiner
     if fmt != INDEX_FORMAT:
         # ADR-006: Hash-Vergleich allein erkennt keine geänderte Verarbeitung — alles neu aufbauen.
         if full_rebuild:
             had_emb = c.execute("select count(*) from emb").fetchone()[0] > 0
             print(f"Indexformat {fmt or 'alt'} → {INDEX_FORMAT}: Vollneubau"
                   + (" (Vektoren danach mit `embed` neu erzeugen)" if had_emb else ""), file=sys.stderr)
-        for tbl in ("t", "chunks", "files", "emb", "links", "ent"):
+        for tbl in ("t", "chunks", "files", "emb", "links", "link_refs", "ent"):
             c.execute(f"delete from {tbl}")
+        c.execute("delete from meta where k in ('unextractable', 'links_ready')")
         known = {}
+        known_unex = {}
     cap, mn = cfg["index"]["max_chunk_chars"], cfg["index"]["min_chunk_chars"]
-    seen, changed, texts = set(), 0, {}
-    unreadable = []   # Ordner (von walk) und Dateien, die nicht gelesen werden konnten
+    seen, changed, changed_texts = set(), 0, {}
+    unreadable = []   # Ordner (von walk) und Dateien, die nicht gelesen werden konnten (ADR-012)
+    unextractable: dict[str, dict] = {}   # deterministische Extraktionsgründe (ADR-013)
     for rel in walk(root, cfg, unreadable):
-        raw, why = read_source(root, rel)
-        if raw is None:
+        sha, why = source_fingerprint(root, rel, cfg)
+        if sha is None:
             if why == "unlesbar":
                 unreadable.append(rel)
             continue   # zu groß: Scope-Ausschluss wie bisher
-        seen.add(rel)
-        texts[rel] = raw
-        sha = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()
         if known.get(rel) == sha:
+            seen.add(rel)
             continue
+        prev_u = known_unex.get(rel)
+        if prev_u and prev_u.get("sha") == sha:
+            reason = prev_u.get("reason", "")
+            if not (reason == "fehlendes_paket" and EX.extractor_verfuegbar(Path(rel).suffix)):
+                unextractable[rel] = {"sha": sha, "reason": reason}
+                continue
+        doc, why = extract_source(root, rel, cfg)
+        if doc is None:
+            if why == "unlesbar":
+                unreadable.append(rel)
+            elif why in EX.UNEXTRACTABLE_REASONS:
+                unextractable[rel] = {"sha": sha, "reason": why}
+            continue
+        seen.add(rel)
         changed += 1
-        fm, body = parse_doc(raw)
-        mt = re.search(r"^#\s+(.+)$", body, re.M)
-        base = fm.get("title") or (mt.group(1).strip() if mt else Path(rel).stem)
+        changed_texts[rel] = doc["raw_text"]
+        base, desc, body = doc["title"], doc["description"], doc["body"]
         search_title = base + " " + Path(rel).stem   # Dateinamen-Stamm durchsuchbar (ADR-Nummern, Identifier)
         delete_doc(c, rel)
-        desc = fm.get("description", "")
         # Frontmatter-Metadaten durchsuchbar machen: status (proposed/accepted/…) und
         # superseded_by tragen Antworten, die sonst nicht auffindbar wären („verbindlich beschlossen?“ -> „proposed“).
-        fm_extra = " ".join(x for x in (fm.get("status", ""), fm.get("superseded_by", "")) if x)
+        fm_extra = " ".join(x for x in (doc["status"], doc["superseded_by"]) if x)
         title_field = " ".join(x for x in (search_title, desc, fm_extra) if x)
         chs = chunk_text(body, cap, mn) or [(base, base + (" " + body.strip() if body.strip() else ""))]  # Kurzdatei bleibt über den Titel auffindbar
         for head, ch in chs:
@@ -527,44 +720,14 @@ def cmd_build(root: Path, cfg: dict, a=None):
                             (title_field, head, ch, rel))
             c.execute("insert into chunks(cid, path) values (?,?)", (cur.lastrowid, rel))
         c.execute("insert or replace into files values (?,?,?,?,?,?)",
-                  (rel, sha, base, fm.get("status", ""), fm.get("superseded_by", ""), desc))
+                  (rel, sha, base, doc["status"], doc["superseded_by"], desc))
     unreadable = sorted(set(unreadable))
     present = retained(known, seen, unreadable)   # Dateien im Index nach dem Build, auch die behaltenen
     gone = sorted(p for p in known if p not in present)
     for p in gone:
         delete_doc(c, p); c.execute("delete from files where path=?", (p,))
-    # Link-Graph: deterministisch aus Dateinamen, Wikilinks, Markdown-Links und ADR-Nummern
-    c.execute("delete from links")
-    if cfg["graph"]["use_links"]:
-        base = defaultdict(list)
-        for p in present:
-            base[os.path.basename(p)].append(p)
-        adr = {}
-        for p in present:
-            m = re.search(r"ADR-0?(\d+)", os.path.basename(p))
-            if m and "/ADR/" in p:
-                adr[int(m.group(1))] = p
-        edges = set()
-        for p, t in texts.items():
-            refs = set()
-            for m in re.finditer(r"\[\[([^\]|#]+)", t):
-                x = os.path.basename(m.group(1).strip()); refs.add(x if x.endswith(".md") else x + ".md")
-            for m in re.finditer(r"\]\(([^)#\s]+\.md)", t):
-                refs.add(os.path.basename(m.group(1)))
-            for m in re.finditer(r"[\w\-]+\.md\b", t):
-                refs.add(m.group(0))
-            tg = set()
-            for r in refs:
-                cand = base.get(r, [])
-                if 0 < len(cand) <= 2:
-                    tg.update(cand)
-            for m in re.finditer(r"ADR-0?(\d+)", t):
-                if int(m.group(1)) in adr:
-                    tg.add(adr[int(m.group(1))])
-            tg.discard(p)
-            for x in tg:
-                edges.add((p, x)); edges.add((x, p))
-        c.executemany("insert into links values (?,?)", list(edges))
+    # Link-Graph: deterministisch und inkrementell (B-011 / AO-6)
+    _update_links(c, cfg, set(known), present, changed_texts, gone, full_rebuild)
     # Entitäten aus Graphify (Dokument → Entität), gelesen wie in status: alt (Backslash, concept) und neu
     c.execute("delete from ent")
     nent = 0
@@ -583,10 +746,10 @@ def cmd_build(root: Path, cfg: dict, a=None):
             if src in present:
                 pairs[ent["id"]].add((src, ent.get("label", "")))
         mx = cfg["graph"]["entity_max_docs"]
-        for eid, ds in pairs.items():
-            if 2 <= len(ds) <= mx:
-                for d, lab in ds:
-                    c.execute("insert into ent values (?,?,?,?)", (d, eid, lab, len(ds))); nent += 1
+        ent_rows = [(d, eid, lab, len(ds)) for eid, ds in pairs.items() if 2 <= len(ds) <= mx for d, lab in ds]
+        if ent_rows:
+            c.executemany("insert into ent values (?,?,?,?)", ent_rows)
+            nent = len(ent_rows)
     c.execute("insert or replace into meta values ('built', ?)", (time.strftime("%Y-%m-%dT%H:%M:%S"),))
     c.execute("insert or replace into meta values ('format', ?)", (INDEX_FORMAT,))
     c.execute("insert or replace into meta values ('version', ?)", (__version__,))
@@ -595,6 +758,10 @@ def cmd_build(root: Path, cfg: dict, a=None):
     c.execute("delete from meta where k='unreadable'")
     if unreadable and not full_rebuild:
         c.execute("insert into meta values ('unreadable', ?)", (json.dumps(unreadable),))
+    # ADR-013: deterministisch nicht extrahierbare Dateien (fehlendes_paket, verschluesselt, beschaedigt, leer_extrahierbar)
+    c.execute("delete from meta where k='unextractable'")
+    if unextractable:
+        c.execute("insert into meta values ('unextractable', ?)", (json.dumps(unextractable, ensure_ascii=False),))
     c.commit()
     n_files = c.execute("select count(*) from files").fetchone()[0]
     n_chunks = c.execute("select count(*) from t").fetchone()[0]
@@ -604,9 +771,22 @@ def cmd_build(root: Path, cfg: dict, a=None):
         folge = "fehlen nach dem Vollneubau im Index" if full_rebuild else "letzter Indexstand bleibt im Index"
         print(f"Warnung: {len(unreadable)} Einträge nicht lesbar (gesperrt, Cloud-Platzhalter, fehlende Rechte?) — "
               f"{folge}: {', '.join(unreadable[:5])}" + (", …" if len(unreadable) > 5 else ""), file=sys.stderr)
+    unex_list = [{"path": p, "reason": v["reason"]} for p, v in sorted(unextractable.items())]
+    if unex_list:
+        pdf_miss = [x["path"] for x in unex_list if x["reason"] == "fehlendes_paket"]
+        sonst = [x for x in unex_list if x["reason"] != "fehlendes_paket"]
+        if pdf_miss:
+            print(f"Warnung: {len(pdf_miss)} PDF-Datei(en) übersprungen — optionales Paket pypdf nicht installiert "
+                  f"(`pip install pypdf`): {', '.join(pdf_miss[:5])}" + (", …" if len(pdf_miss) > 5 else ""),
+                  file=sys.stderr)
+        if sonst:
+            bsp = [f"{x['path']} ({x['reason']})" for x in sonst[:5]]
+            print(f"Warnung: {len(sonst)} Datei(en) nicht extrahierbar (verschlüsselt, beschädigt oder ohne Text): "
+                  f"{', '.join(bsp)}" + (", …" if len(sonst) > 5 else ""), file=sys.stderr)
     if getattr(a, "json", False):
         print(json.dumps({"format": INDEX_FORMAT, "version": __version__, "full_rebuild": full_rebuild,
                           "files": n_files, "changed": changed, "removed": gone, "unreadable": unreadable,
+                          "unextractable": unex_list,
                           "chunks": n_chunks, "link_edges": n_links, "entity_assignments": nent,
                           "seconds": round(time.time() - t0, 1)}, ensure_ascii=False, indent=1))
         return
@@ -616,8 +796,9 @@ def cmd_build(root: Path, cfg: dict, a=None):
 
 # ---------- Suche ----------
 def tokens(q: str) -> list[str]:
-    # Zahlen bleiben erhalten (Preise, Kennzahlen); einzelne Ziffern entfallen (Rauschen).
-    return [t for t in re.findall(r"\w+", q.lower()) if t not in STOP and (len(t) > 2 or (len(t) == 2 and t.isdigit()))]
+    # AO-1: NFC + Unicode-Bindestriche normalisieren; Zahlen bleiben erhalten, einzelne Ziffern entfallen.
+    q = EX.normalize_text(q).lower()
+    return [t for t in re.findall(r"\w+", q) if t not in STOP and (len(t) > 2 or (len(t) == 2 and t.isdigit()))]
 
 
 def fts_query(q: str, stem: bool) -> str | None:
@@ -924,33 +1105,63 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
             note = "Decision-Modell angewendet"
         except Exception as e:
             note = f"Decision-Modell Rückfall: {str(e)[:60]}"
+    widen = int(r.get("passage_widen", 0) or 0)
     out = []
     for p, s in ranked[:k]:
         rm = reg.get("meta", {}).get(p, {}) if reg else {}
         vals = rm.get("value") or []
-        rows = []
         cids = _chunks_with_values(c, p, vals) if vals else []   # Wert-Chunks zuerst (Passagen-Präsenz)
         if not cids:
             cids = best_chunks.get(p, [])
-        for cid in cids:
+        if not cids:
+            cids = chunk_ids(c, p)[:1]
+        primary_cid = cids[0] if cids else None
+        matched_set = set(cids)
+        if widen > 0 and cids:
+            # AO-2 (auto-ontology _windows): ±widen Nachbar-Chunks derselben Datei überlappungsfrei verschmelzen
+            # und in Dokumentreihenfolge (cid aufsteigend) liefern; Nachbarn tragen context=True.
+            all_ids = chunk_ids(c, p)
+            pos = {cid: idx for idx, cid in enumerate(all_ids)}
+            spans = []
+            for cid in sorted(matched_set, key=lambda x: pos.get(x, 0)):
+                if cid not in pos:
+                    continue
+                lo, hi = max(0, pos[cid] - widen), min(len(all_ids) - 1, pos[cid] + widen)
+                if spans and lo <= spans[-1][1] + 1:
+                    spans[-1] = (spans[-1][0], max(spans[-1][1], hi))
+                else:
+                    spans.append((lo, hi))
+            ordered_cids = [all_ids[idx] for lo, hi in spans for idx in range(lo, hi + 1)]
+        else:
+            # Vorgabe (widen=0): bester Treffer bleibt passages[0] (Vertrag mit heading/snippet),
+            # weitere Passagen erscheinen in Dokumentreihenfolge (cid aufsteigend).
+            ordered_cids = ([primary_cid] + sorted(x for x in cids[1:])) if primary_cid is not None else []
+        rows = []
+        for cid in ordered_cids:
             row = c.execute("select head, body from t where rowid=?", (cid,)).fetchone()
             if row:
-                rows.append(row)
+                rows.append((cid, row[0], row[1]))
         if not rows:
-            ids = chunk_ids(c, p)[:1]
-            rows = [(c.execute("select head, body from t where rowid=?", (ids[0],)).fetchone() if ids else None) or ("", "")]
+            rows = [(None, "", "")]
         pr = cfg["privacy"]["mask_secrets"]
         mk = mask if pr else (lambda x: x)   # F2: alle Textfelder der Ausgabe, nicht nur body
         passages = []
-        for head, body in rows:
+        primary_passage = None
+        for cid, head, body in rows:
             body = re.sub(r"\s+", " ", body).strip()
-            passages.append({"heading": mk(head), "body": mk(body)})
-        snippet = passages[0]["body"][:260]
+            entry = {"heading": mk(head), "body": mk(body)}
+            if widen > 0 and cid not in matched_set:
+                entry["context"] = True
+            passages.append(entry)
+            if cid == primary_cid and primary_passage is None:
+                primary_passage = entry
+        lead = primary_passage or passages[0]
+        snippet = EX.cut_at_boundary(lead["body"], 260)[0]
         today = time.strftime("%Y-%m-%d")
         stale = isinstance(rm.get("stale_after"), str) and rm["stale_after"] < today
         unverified = bool(rm) and (not rm.get("confirmed") or rm.get("status") in ("proposed", "draft"))
         sup_by = reg.get("superseded_by", {}).get(p) or meta.get(p, ("", "", ""))[2]
-        out.append({"path": p, "score": round(s, 5), "title": mk(meta.get(p, ("",))[0]), "heading": passages[0]["heading"],
+        out.append({"path": p, "score": round(s, 5), "title": mk(meta.get(p, ("",))[0]), "heading": lead["heading"],
                     "snippet": snippet, "passages": passages,
                     "why": list(dict.fromkeys(why[p]))[:4],   # Labels schon beim Erzeugen maskiert; Dateinamen bleiben lesbar
                     "superseded_by": sup_by or None,
@@ -1244,6 +1455,16 @@ def index_hints(c, cfg) -> list[str]:
     if unr:
         out.append("Beim letzten Build nicht lesbar (letzter Indexstand): " + ", ".join(unr[:5])
                    + (", …" if len(unr) > 5 else ""))
+    unex = unextractable_entries(c)
+    if unex:
+        pdf_miss = sorted(p for p, v in unex.items() if v.get("reason") == "fehlendes_paket")
+        sonst = sorted((p, v.get("reason", "")) for p, v in unex.items() if v.get("reason") != "fehlendes_paket")
+        if pdf_miss:
+            out.append(f"{len(pdf_miss)} PDF-Datei(en) ohne Extraktor (pypdf nicht installiert: `pip install pypdf`): "
+                       + ", ".join(pdf_miss[:5]) + (", …" if len(pdf_miss) > 5 else ""))
+        if sonst:
+            out.append(f"{len(sonst)} Datei(en) nicht extrahierbar: "
+                       + ", ".join(f"{p} ({r})" for p, r in sonst[:5]) + (", …" if len(sonst) > 5 else ""))
     reg = cfg.get("_authority") or {}
     paths = {p for (p,) in c.execute("select path from files")}
     regp = set(reg.get("meta", {})) | set(reg.get("superseded_by", {}))
@@ -1310,21 +1531,24 @@ def cmd_manifest(root: Path, cfg: dict, a):
     """Coverage-Report: Was ist auf der Platte, was ist indexiert, was ist warum ausgeschlossen.
 
     Schreibt `.wikitila/source_manifest.json` und druckt eine Kurzfassung. Scope = include_ext
-    (Markdown laut Entscheidung 2026-11-14); alles andere wird als „nach Typ ausgeschlossen“ geführt.
+    (ADR-013: Markdown/Text und Office-Formate); alles andere wird als „nach Typ ausgeschlossen“ geführt.
     """
     from collections import Counter
     db = root / cfg["index"]["db"]
     indexed = []
+    unex_index: dict[str, dict] = {}
     if db.exists():
         with contextlib.closing(connect(root, cfg)) as c:
             indexed = [p for (p,) in c.execute("select path from files")]
+            unex_index = unextractable_entries(c)
     pats = load_ignore(root, cfg)
-    exts = tuple(cfg["corpus"]["include_ext"])
+    exts = tuple(e.lower() for e in cfg["corpus"]["include_ext"])
     disk = Counter()
     indexed_ext = Counter(Path(p).suffix.lower() or "(none)" for p in indexed)
     excl_type = Counter()
     excl_ignore = Counter()
     excl_hidden = Counter()   # versteckte Dateien und Ordner (ADR-011); ein Ordner zählt einmal
+    unex_reason = Counter()   # nicht extrahierbare Dateien im Scope (ADR-013)
     locked_dirs = []   # nicht lesbare Ordner (eigener os.walk hier, derselbe onerror wie walk())
     oversized = unreadable = outside = 0
     for r, dirs, files in os.walk(root, onerror=_on_walk_error(root, locked_dirs)):
@@ -1344,14 +1568,18 @@ def cmd_manifest(root: Path, cfg: dict, a):
                 excl_hidden[ext] += 1
             else:
                 disk[ext] += 1
-                if not n.endswith(exts):
+                if not n.lower().endswith(exts):
                     excl_type[ext] += 1
                 elif not inside_root(root, rel):
                     outside += 1   # Symlink aus dem Ordner heraus oder ins Leere (F7)
                 else:
                     try:
-                        if (root / rel).stat().st_size > MAX_FILE_BYTES:
+                        if (root / rel).stat().st_size > _size_limit(rel, cfg):
                             oversized += 1
+                        elif rel in unex_index:
+                            unex_reason[unex_index[rel].get("reason") or "beschaedigt"] += 1
+                        elif not EX.extractor_verfuegbar(ext):
+                            unex_reason["fehlendes_paket"] += 1
                     except OSError:
                         unreadable += 1
     unreadable += len(locked_dirs)
@@ -1368,14 +1596,17 @@ def cmd_manifest(root: Path, cfg: dict, a):
             "excluded_ignore": sum(excl_ignore.values()),
             "excluded_hidden": sum(excl_hidden.values()),
             "oversized_skipped": oversized,
-            "oversized_limit_bytes": MAX_FILE_BYTES,
+            "oversized_limit_bytes": _size_limit("a.txt", cfg),
+            "oversized_binary_limit_bytes": int(cfg["corpus"]["max_binary_bytes"]),
             "symlink_outside_root": outside,
             "unreadable": unreadable,
+            "unextractable": sum(unex_reason.values()),
         },
         "indexed_by_ext": dict(sorted(indexed_ext.items())),
         "excluded_type_by_ext": dict(sorted(excl_type.items())),
         "excluded_ignore_by_ext": dict(sorted(excl_ignore.items())),
         "excluded_hidden_by_ext": dict(sorted(excl_hidden.items())),
+        "unextractable_by_reason": dict(sorted(unex_reason.items())),
     }
     mf = db.parent / "source_manifest.json"
     mf.parent.mkdir(parents=True, exist_ok=True)
@@ -1386,46 +1617,69 @@ def cmd_manifest(root: Path, cfg: dict, a):
     print(f"Source-Manifest: {total_disk} Dateien auf Disk, {len(indexed)} indexiert "
           f"({', '.join(exts)}), {sum(excl_type.values())} nach Typ ausgeschlossen, "
           f"{sum(excl_ignore.values())} ignoriert, {sum(excl_hidden.values())} versteckt ausgeschlossen, "
-          f"{oversized} zu groß übersprungen, {outside} Symlinks außerhalb, {unreadable} unlesbar")
+          f"{oversized} zu groß übersprungen, {outside} Symlinks außerhalb, {unreadable} unlesbar"
+          + (f", {sum(unex_reason.values())} nicht extrahierbar" if unex_reason else ""))
     print("  Indexiert nach Typ:", ", ".join(f"{e} {n}" for e, n in sorted(indexed_ext.items())))
     print("  Ausgeschlossen (Top):", ", ".join(f"{e} {n}" for e, n in excl_type.most_common(8)))
+    if unex_reason:
+        print("  Nicht extrahierbar:", ", ".join(f"{r} {n}" for r, n in sorted(unex_reason.items())))
+    legacy = {e: n for e, n in excl_type.items() if e in EX.LEGACY_OFFICE_EXTS}
+    if legacy:
+        print("  Hinweis Legacy-Office:", ", ".join(f"{e} {n}" for e, n in sorted(legacy.items())),
+              "— alte Binärformate (.doc/.xls/.ppt) in .docx/.xlsx/.pptx oder .odt/.ods/.odp speichern")
     print(f"  Manifest: {mf}")
 
 
 def cmd_check(root: Path, cfg: dict, a) -> bool:
     """Index-/Quellstand-Abgleich: meldet Drift zwischen Index und Disk, ohne zu bauen.
 
-    Rückgabe: True bei Drift (neu/geändert/entfernt, veraltetes Format oder nicht lesbar — ADR-012: Für
-    Unlesbares stimmt der Index nicht nachweislich mit dem Quellstand überein), False wenn Index aktuell ist.
-    main() endet bei True mit Exit 1 (ADR-007). `--json` liefert die vollständigen Listen.
+    Nutzt Rohbyte-Hashing (entpackt keine Office-/PDF-Dateien). Deterministisch nicht extrahierbare
+    Dateien (meta.unextractable) mit unverändertem Hash erzeugen keinen Endlos-Drift; sobald sich die
+    Datei ändert oder pypdf nachinstalliert wird, gilt das als Drift.
+    Rückgabe: True bei Drift, False wenn Index aktuell ist. main() endet bei True mit Exit 1 (ADR-007).
     """
     db = root / cfg["index"]["db"]
     known = {}
+    known_unex = {}
     fmt_alt = False
     exists = db.exists()
     if exists:
         with contextlib.closing(connect(root, cfg)) as c:
             known = {p: s for p, s in c.execute("select path, sha from files")}
-            fmt_alt = bool(known) and index_format(c) != INDEX_FORMAT
+            known_unex = unextractable_entries(c)
+            fmt_alt = bool(known or known_unex) and index_format(c) != INDEX_FORMAT
     seen = {}
     unreadable = []
     for rel in walk(root, cfg, unreadable):
-        raw, why = read_source(root, rel)
-        if raw is None:
+        sha, why = source_fingerprint(root, rel, cfg)
+        if sha is None:
             if why == "unlesbar":
                 unreadable.append(rel)
             continue
-        seen[rel] = hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()
+        seen[rel] = sha
     unreadable = sorted(set(unreadable))
-    new_changed = sorted(p for p, s in seen.items() if known.get(p) != s)
-    present = retained(known, set(seen), unreadable)   # wie build: Unlesbares gilt nicht als entfernt
-    removed = sorted(p for p in known if p not in present)
+    still_unex: list[dict] = []
+    new_changed: list[str] = []
+    for p, s in sorted(seen.items()):
+        if known.get(p) == s:
+            continue
+        prev_u = known_unex.get(p)
+        if prev_u and prev_u.get("sha") == s:
+            reason = prev_u.get("reason", "")
+            if not (reason == "fehlendes_paket" and EX.extractor_verfuegbar(Path(p).suffix)):
+                still_unex.append({"path": p, "reason": reason})
+                continue
+        new_changed.append(p)
+    all_known = {**known, **{p: v.get("sha", "") for p, v in known_unex.items()}}
+    present = retained(all_known, set(seen), unreadable)   # wie build: Unlesbares gilt nicht als entfernt
+    removed = sorted(p for p in all_known if p not in present)
     drift = bool(new_changed or removed or fmt_alt or unreadable)
     if getattr(a, "json", False):
         print(json.dumps({"drift": drift, "index_exists": exists, "format_outdated": fmt_alt,
                           "counts": {"scope": len(seen), "indexed": len(known), "new_changed": len(new_changed),
                                      "removed": len(removed), "unreadable": len(unreadable)},
-                          "new_changed": new_changed, "removed": removed, "unreadable": unreadable},
+                          "new_changed": new_changed, "removed": removed, "unreadable": unreadable,
+                          "unextractable": still_unex},
                          ensure_ascii=False, indent=1))
         return drift
     if not exists:
@@ -1433,7 +1687,8 @@ def cmd_check(root: Path, cfg: dict, a) -> bool:
     if fmt_alt:
         print(f"  Indexformat veraltet (aktuell {INDEX_FORMAT}) — `build` baut den Index vollständig neu.")
     print(f"Quellstand: {len(seen)} Dateien im Scope, Index: {len(known)} Dateien, "
-          f"{len(new_changed)} neu/geändert, {len(removed)} entfernt")
+          f"{len(new_changed)} neu/geändert, {len(removed)} entfernt"
+          + (f", {len(still_unex)} nicht extrahierbar" if still_unex else ""))
     if drift:
         print("  Drift erkannt — `wikitila.py --root . build` ausführen.")
         for p in new_changed[:8]:
@@ -1775,18 +2030,38 @@ def doctor_befunde(root: Path, cfg: dict, a) -> list[dict]:
             f"wikitila.toml enthält Unbekanntes, das ignoriert wird: {', '.join(unb[:8])}.",
             "Schreibweise prüfen: Diese Werte wirken sonst nicht.")
     # Scope und Ordner: nur Namen lesen, auch auf großen Beständen schnell
-    pats, exts = load_ignore(root, cfg), tuple(cfg["corpus"]["include_ext"])
-    versteckt = 0
+    pats, exts = load_ignore(root, cfg), tuple(e.lower() for e in cfg["corpus"]["include_ext"])
+    versteckt = pdf_count = legacy_count = 0
     for r, dirs, files in os.walk(root):
         rr = os.path.relpath(r, root).replace(os.sep, "/")
         dirs[:] = [d for d in dirs if not d.startswith(".git") and d != "node_modules" and versteckt_ok(d, cfg)
                    and not ignored((rr + "/" + d) if rr != "." else d, pats)]
-        versteckt += sum(1 for n in files if n.endswith(exts) and not versteckt_ok(n, cfg))
+        for n in files:
+            rel = (rr + "/" + n).lstrip("/") if rr != "." else n
+            if ignored(rel, pats):
+                continue
+            nl = n.lower()
+            if nl.endswith(exts) and not versteckt_ok(n, cfg):
+                versteckt += 1
+            elif versteckt_ok(n, cfg):
+                ext = Path(nl).suffix
+                if ext == ".pdf" and ".pdf" in exts:
+                    pdf_count += 1
+                elif ext in EX.LEGACY_OFFICE_EXTS:
+                    legacy_count += 1
     if versteckt:
         add("hinweis", "SCOPE_VERSTECKT",
             f"Mindestens {versteckt} versteckte Dateien mit indexierbarer Endung liegen außerhalb des Index.",
             "Das ist der Standard: Gelöschte Notizen in .trash/ sollen nicht antworten. Gewollt? Sonst den Ordner "
             "sichtbar anlegen oder den Namen in [corpus] include_hidden eintragen.")
+    if pdf_count and not EX.pdf_verfuegbar():
+        add("hinweis", "OFFICE_PDF_EXTRA_FEHLT",
+            f"{pdf_count} PDF-Datei(en) im Scope, aber das optionale Paket pypdf ist nicht installiert.",
+            "`pip install pypdf` installieren, um PDFs zu indexieren, oder `.pdf` aus [corpus] include_ext entfernen.")
+    if legacy_count:
+        add("hinweis", "OFFICE_LEGACY_VORHANDEN",
+            f"{legacy_count} ältere Office-Binärdatei(en) (.doc/.xls/.ppt) im Ordner werden nicht direkt indexiert.",
+            "In moderne Formate (.docx/.xlsx/.pptx oder .odt/.ods/.odp) speichern.")
     if cfg["corpus"].get("include_hidden"):
         add("hinweis", "SCOPE_INCLUDE_HIDDEN",
             f"Trotz verstecktem Namen im Index: {', '.join(cfg['corpus']['include_hidden'])}.",
@@ -1836,6 +2111,13 @@ def doctor_befunde(root: Path, cfg: dict, a) -> list[dict]:
                         add("hinweis", "INDEX_UNLESBAR", "Beim letzten Build nicht lesbar (letzter Indexstand): "
                             + ", ".join(unr[:5]),
                             "Datei entsperren, Platzhalter lokal verfügbar machen oder Rechte setzen, dann `build`.")
+                    unex = {p: v for p, v in unextractable_entries(c).items() if v.get("reason") != "fehlendes_paket"}
+                    if unex:
+                        bsp = [f"{p} ({v.get('reason')})" for p, v in sorted(unex.items())[:5]]
+                        add("hinweis", "OFFICE_UNEXTRAHIERBAR",
+                            f"{len(unex)} Datei(en) nicht extrahierbar (verschlüsselt, beschädigt oder ohne Text): "
+                            + ", ".join(bsp),
+                            "Passwortschutz entfernen, beschädigte Datei reparieren oder Scan-PDF per OCR aufbereiten.")
                     reg = cfg.get("_authority") or {}
                     paths = {p for (p,) in c.execute("select path from files")}
                     fehlt = sorted((set(reg.get("meta", {})) | set(reg.get("superseded_by", {}))) - paths)

@@ -1,12 +1,17 @@
 # LLM-Wikitila — optionale Abhängigkeiten (gepinnt)
 #
-# Nur für den Wissensgraphen (wikitila_graph.py) nötig. Die Suche selbst (wikitila.py)
-# läuft allein mit der Python-Standardbibliothek ab 3.11.
+# Die Suche selbst (wikitila.py) und alle XML-/Text-Office-Formate (.docx, .xlsx, .pptx,
+# .odt, .ods, .odp, .csv, .tsv, .rtf) laufen allein mit der Python-Standardbibliothek ab 3.11.
+#
+# Optional:
+#   - pypdf:      Textextraktion für .pdf-Dateien (rein Python, BSD-3-Clause)
+#   - graphifyy + networkx: Wissensgraph (wikitila_graph.py)
 #
 #   python -m pip install -r requirements-optional.txt
 #
 # Hinweis: Das Paket heißt auf PyPI „graphifyy“ (mit doppeltem y) und wird als `graphify`
 # importiert. `pip install graphify` installiert ein fremdes Paket.
 # Aktualisierungen schlägt Dependabot vor (.github/dependabot.yml, Ökosystem pip).
+pypdf==5.4.0
 graphifyy==0.4.16
 networkx==3.6.1

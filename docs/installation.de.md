@@ -4,8 +4,9 @@
 
 | Komponente | Anforderung | Benötigt für |
 |---|---|---|
-| Python | ≥ 3.11 (Standardbibliothek) | Suche — immer |
+| Python | ≥ 3.11 (Standardbibliothek) | Suche + Office-Formate (`.md`/`.txt`/OOXML/ODF/CSV/TSV/RTF) — immer |
 | SQLite FTS5 | in Python ≥ 3.11 enthalten | Suche — immer |
+| `pypdf` | `python3 -m pip install pypdf` (oder `pip install -e ".[pdf]"`, gepinnt in `requirements-optional.txt`) | `.pdf`-Textextraktion (optional, rein Python, BSD-Lizenz) |
 | Ollama | installiert und laufend | Wissensgraph (optional) |
 | `maternion/ling-3.0-tiny:8b` | `ollama pull maternion/ling-3.0-tiny:8b` | Wissensgraph (optional) |
 | Graphify + networkx | `python3 -m pip install -r requirements-optional.txt` (gepinnt: `graphifyy==0.4.16`, `networkx==3.6.1`; PyPI-Name **graphifyy**, Import `graphify`) | Wissensgraph (optional) |

@@ -179,6 +179,9 @@ python3 wikitila.py --root <folder> doctor [--deep] [--fix] [--lint] [--json]
 | `GRAPH_PFADE`, `GRAPH_SCOPE` | note | graph and index diverge | `migrate-cache`, `run`, align scope |
 | `GRAPH_UNLESBAR` | issue | `graph.json` damaged | `wikitila_graph.py build` |
 | `LINT_VERSTOSSE` | note | (only with `--lint`) files violate the write contract | `lint --all` |
+| `OFFICE_PDF_EXTRA_FEHLT` | note | `.pdf` files in scope, `pypdf` not installed | `pip install pypdf` or remove `.pdf` from `include_ext` |
+| `OFFICE_UNEXTRAHIERBAR` | note | Office/PDF files encrypted, damaged or without text (scan PDF) | remove password, repair or run OCR |
+| `OFFICE_LEGACY_VORHANDEN` | note | legacy binary formats (`.doc`/`.xls`/`.ppt`) in folder | re-save as `.docx`/`.xlsx`/`.pptx` or `.odt`/`.ods`/`.odp` |
 
 ## Machine-readable output
 
@@ -187,8 +190,8 @@ With `--json`, stdout carries **only the JSON object**; warnings and hints still
 | Command | Keys |
 |---|---|
 | `search --json` | `results` (per hit file, `heading`, `passages`, `score`, `why`), `answer_status`, `superseded_in_results`, `resolved_by_authority`, `unmatched_terms`, `top1_missing_terms`, `term_coverage`, `uncovered`, `uncovered_hint`, `trace`, `bm25_top`, `note`, `warnings`, `ms` |
-| `build --json` | `format`, `version`, `full_rebuild` (true after a format-triggered full rebuild), `files`, `changed`, `removed` (list), `unreadable` (list), `chunks`, `link_edges`, `entity_assignments`, `seconds` |
-| `check --json` | `drift`, `index_exists`, `format_outdated`, `counts` (`scope`, `indexed`, `new_changed`, `removed`, `unreadable`), `new_changed`, `removed`, `unreadable` (complete lists) |
+| `build --json` | `format`, `version`, `full_rebuild` (true after a format-triggered full rebuild), `files`, `changed`, `removed` (list), `unreadable` (list), `unextractable` (list `[{path, reason}]`), `chunks`, `link_edges`, `entity_assignments`, `seconds` |
+| `check --json` | `drift`, `index_exists`, `format_outdated`, `counts` (`scope`, `indexed`, `new_changed`, `removed`, `unreadable`), `new_changed`, `removed`, `unreadable`, `unextractable` (complete lists) |
 | `status --json` | `version`, `index_format`, `format_current`, `built`, `files`, `chunks`, `link_edges`, `entity_assignments`, `vectors`, `hints` (list of hints, also printed as text), `graph` with `present`, `documents`, `entity_edges`, `resolved_entity_edges`, `only_index`, `only_graph` (with an unreadable `graph.json` the numbers are `null`) |
 | `manifest --json` | the manifest object, the same one `manifest` writes as `.wikitila/source_manifest.json`; `totals.excluded_hidden` since 0.5.0 |
 | `init --json` | `ordner`, `config_neu`, `register_neu`, `gitignore_neu`, `build`, `check`, `status`, `drift`, `hinweis` |

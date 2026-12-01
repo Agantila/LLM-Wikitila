@@ -10,9 +10,10 @@ LLM-Wikitila ist ein **lokaler, evidenzorientierter Hybrid**: deterministische V
 
 | Baustein | Rolle | Technik |
 |---|---|---|
-| **Suchkern** | Volltext-Ranking | SQLite FTS5 / BM25, Wortstamm-Präfix, Gewichte Titel 6 · Überschrift 3 · Text 1; Zuordnung Abschnitt → Datei in der indexierten Tabelle `chunks` (ADR-002) |
+| **Suchkern** | Volltext-Ranking | SQLite FTS5 / BM25, Wortstamm-Präfix, Unicode-/Bindestrich-Normalisierung, Gewichte Titel 6 · Überschrift 3 · Text 1; Zuordnung Abschnitt → Datei in der indexierten Tabelle `chunks` (ADR-002) |
+| **Office-Extraktion** | direkte Textextraktion (ADR-013) | `wikitila_extract.py`: `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf` nur Standardbibliothek; `.pdf` optional über `pypdf`; Rohbyte-Hashing |
 | **Dateiname** | Identifier auffindbar (ADR-Nummern u. ä.) | Dateinamen-Stamm wird mitindexiert + kleiner Booster |
-| **Link-Graph** | deterministische Verknüpfungen | Dateinamen, Wikilinks, Markdown-Links, ADR-Nummern — ohne LLM |
+| **Link-Graph** | deterministische Verknüpfungen | Dateinamen (inkl. Office), Wikilinks, Markdown-Links, ADR-Nummern — inkrementell ohne LLM (B-011) |
 | **Entitätsgraph** | kleiner Ranking-Booster | Graphify-Entitäten (Dokument → Entität), Gewicht 0,05 |
 | **Authority-Register** | kanonische Quelle, Ablösung, Gültigkeit | `authority_register.json` (Owner-geführt) |
 | **Antwort-Tor** | vier Antwortstatus + Abstention-Signale | modellfrei, deterministisch |
@@ -52,8 +53,9 @@ wikitila.py check · doctor · init
 - **Bedienfehler sind kein Antwortstatus.** Eine Frage ohne Suchbegriff (leer oder nur Stoppwörter) endet mit Exit 2 statt mit einem scheinbaren `nicht_belegt` (ADR-003). Ein gesperrter Index („ein anderer build läuft noch“) bekommt eine eigene Meldung.
 - Diese Änderungen erhöhen das Indexformat nicht: Ein Upgrade kostet nur den inkrementellen Build (ADR-006).
 - **Signale statt Text (ADR-007).** `check` endet bei Drift mit Exit 1 und liefert seine Listen als JSON; `doctor` endet bei Befunden mit Exit 1. Jeder Fehlzustand hat einen Exit-Code, ein JSON-Feld oder eine Warnung — ein Befund nur im Text gilt als nicht signalisiert.
-- **Ein Scope für Index und Graph (ADR-011).** Versteckte Dateien und Ordner (Name mit führendem Punkt) sind standardmäßig außerhalb des Index; `[corpus] include_hidden` nimmt einzelne Namen zurück. Davor antwortete eine gelöschte Notiz in `.trash/` als `belegt`.
+- **Ein Scope für Index und Graph (ADR-011, ADR-013).** Versteckte Dateien und Ordner (Name mit führendem Punkt) sind standardmäßig außerhalb des Index; `[corpus] include_hidden` nimmt einzelne Namen zurück. Davor antwortete eine gelöschte Notiz in `.trash/` als `belegt`. Office-Dateien im Scope werden von `wikitila.py` und `wikitila_graph.py` über `wikitila_extract.py` gemeinsam gelesen; deterministisch nicht extrahierbare Dateien (`fehlendes_paket`, `verschluesselt`, `beschaedigt`, `leer_extrahierbar`) werden getrennt von I/O-Fehlern (`unreadable`) gemeldet und erzeugen keinen Endlos-Drift in `check`.
 - **Indexdatei nur für den Eigentümer.** `build` setzt auf POSIX den Modus 0600; die Datei enthält Volltext.
+- **Schutz gegen Prompt-Injection im Graph.** `wikitila_graph.py` umschließt Dokumentinhalte in `<document>`-Tags (mit Escaping innerer schließender Tags), damit fremde Office-/PDF-Inhalte als Quelldaten isoliert bleiben. Optional fasst `wikitila_graph.py build --consolidate` Mehrwort-Entitäten gleichen Typs deterministisch zusammen.
 
 ## Graph-Schnittstelle
 
