@@ -1,6 +1,6 @@
 # Plan: Produktionsreife nach dem Partner-Review — Windows, Graph, Antwortvertrag, Betrieb
 
-**Datum:** 2026-11-30, Revision 2 am 2026-12-01 · **Backlog:** B-028 bis B-053 · **Status:** 🟡 (0.4.2 im Branch umgesetzt; 0.5.0 am 2026-12-01 entschieden, alle acht Pakete in Umsetzung; Release-Schnitt und erster Windows-CI-Lauf offen) · **Branch:** `fix/produktionshaertung-0.4.2` (0.4.2 und 0.5.0, der Owner pusht selbst)
+**Datum:** 2026-11-30, Revision 2 am 2026-12-01 · **Backlog:** B-028 bis B-053 · **Status:** 🟡 (0.4.2 und 0.5.0 am 2026-12-01 im Branch umgesetzt; Release-Schnitt und erster Windows-CI-Lauf offen, Push durch den Owner) · **Branch:** `fix/produktionshaertung-0.4.2` (0.4.2 und 0.5.0, der Owner pusht selbst)
 
 Revision 2 ergänzt Revision 1 um acht am Code geprüfte Befunde (N4 bis N8 und vier Entlastungen), das Lösungsdesign je Bereich bis zur Schnittstelle, die Qualitätssicherung, den Rollout und den Rückweg.
 
@@ -255,14 +255,14 @@ Umgesetzt am 2026-12-01 im Branch `fix/produktionshaertung-0.4.2` (✅). Abweich
 
 | AP | Inhalt | Backlog | Aufwand |
 |---|---|---|---|
-| 11 | `check`: Exit 1 und `--json`; Exit-Code-Tabelle, Betriebsschleifen für Cron, systemd und Taskplaner | B-031 | S |
-| 12 | Antwort-Tor Opt-in mit drei Regelvarianten, `--sweep-gate`, `--split` | B-037 | M |
-| 13 | `validate_catalog.py`: `--min-r10`, `--min-mrr`, `--explain`, `--json` | B-041 | M |
-| 14 | Graph-Backend mit Sperre, Robustheit der Extraktion, `--dry-run`, Zusammenfassungsdatei; SECURITY.md | B-036 | M |
-| 15 | Scope: versteckte Einträge, `include_hidden`, Manifest-Kategorie | B-042 | S |
-| 16 | `init`, `wikitila.cmd`, `doctor`, Index-Dateirechte | B-052, B-047, B-049 | M |
-| 17 | Prompts, Skill, README, Metaprompt, Windows-Doku. `AGENTS.md` (E10) ist am 2026-12-01 dokumentiert (Gates, Konventionen, Dateien); Skill und README tragen die ersten Korrekturen | B-044 | M |
-| 18 | Release-Checkliste, `pyproject.toml`, Release 0.5.0 | B-053 | S |
+| 11 | ✅ `check`: Exit 1 und `--json`; Exit-Code-Tabelle, Betriebsschleifen für Cron, systemd und Taskplaner | B-031 | S |
+| 12 | ✅ Antwort-Tor Opt-in mit drei Regelvarianten, `--sweep-gate`, `--split` | B-037 | M |
+| 13 | ✅ `validate_catalog.py`: `--min-r10`, `--min-mrr`, `--explain`, `--json` | B-041 | M |
+| 14 | ✅ Graph-Backend mit Sperre, Robustheit der Extraktion, `--dry-run`, Zusammenfassungsdatei; SECURITY.md | B-036 | M |
+| 15 | ✅ Scope: versteckte Einträge, `include_hidden`, Manifest-Kategorie | B-042 | S |
+| 16 | ✅ `init`, `wikitila.cmd`, `doctor`, Index-Dateirechte | B-052, B-047, B-049 | M |
+| 17 | ✅ Prompts, Skill, README, Metaprompt, Windows-Doku. `AGENTS.md` (E10) ist am 2026-12-01 dokumentiert (Gates, Konventionen, Dateien); Skill und README tragen die ersten Korrekturen | B-044 | M |
+| 18 | ✅ Release-Checkliste, `pyproject.toml`, Release 0.5.0 | B-053 | S |
 
 ### Danach — Entscheidung und Messung
 
@@ -319,7 +319,20 @@ Der Agent misst nie auf einem echten Vault (Regel aus `AGENTS.md`); Stufen 3 und
 
 ## 9. Ergebnis (nach Abschluss)
 
-**Umsetzung am 2026-12-01, Branch `fix/produktionshaertung-0.4.2`, mit fünf Sub-Agents nach Dateibesitz.** Die Kern-Spur lief in drei Schritten nacheinander, Graph und Infrastruktur in eigenen Worktrees. Das dritte Kern-Paket übernahm der Orchestrierer selbst: Der Agent scheiterte am Nutzungslimit, bevor er angefangen hatte. Jeden Diff hat der Orchestrierer gelesen, die Gates selbst laufen lassen.
+**Umsetzung 0.5.0 am 2026-12-01, derselbe Branch, ohne Sub-Agents.** Das Nutzungslimit der Fünf-Stunden-Periode war erreicht; der steuernde Agent hat alle acht Pakete selbst umgesetzt, in der Reihenfolge Kern, Messwerkzeuge, Graph-Backend, Doku.
+
+Gates am 2026-12-01 nach 0.5.0: 165 Tests grün (142 nach 0.4.2), auch im Lauf ohne UTF-8-Vorgabe; statische Prüfung ohne Befund; Demo-Katalog unverändert R@10 1,00 · MRR 1,000 · Gate bestanden; `init` und `install.sh` in fünf Rauchfällen bestanden, das Paket per `pip install -e .` in einer frischen Umgebung installierbar.
+
+Abweichungen vom Plan (0.5.0):
+
+- **AP 13 ohne die Owner-Messung:** `--explain` und die Ziele je Vault sind Werkzeuge; die Ursachenanalyse am eigenen Katalog (B-041) macht der Owner.
+- **AP 12 mit drei Regelvarianten im Sweep.** R2 (unerklärter fremder Begriff über den Wortschatz) steht nur im Messwerkzeug, nicht im Suchpfad; Vorgabe wird nur R1. Der Wortschatz wird über eine temporäre `fts5vocab`-Tabelle gelesen, auch auf einer nur lesend geöffneten Indexdatei.
+- **AP 16 ohne eigenen PowerShell-Installer:** `init` trägt die Logik in Python, `wikitila.cmd` ist der Einstieg. Die Datei ist auf keinem Windows gelaufen.
+- **Manifest zählt versteckte Einträge hinter ignorierten:** Was ausdrücklich per Konfiguration ausgeschlossen war, zählt weiter als ignoriert und nicht als neu ausgeschlossen.
+- **`validate_catalog.py --explain`** ordnet auch Fälle ein, die nicht auf Rang 1 liegen (die zwölf Fälle aus B-010 sind von dieser Art).
+- **AP 18 ohne Release-Schnitt:** Version und Tag bleiben bei 0.4.1, der Changelog steht unter `[Unreleased]`.
+
+**Umsetzung 0.4.2 am 2026-12-01, Branch `fix/produktionshaertung-0.4.2`, mit fünf Sub-Agents nach Dateibesitz.** Die Kern-Spur lief in drei Schritten nacheinander, Graph und Infrastruktur in eigenen Worktrees. Das dritte Kern-Paket übernahm der Orchestrierer selbst: Der Agent scheiterte am Nutzungslimit, bevor er angefangen hatte. Jeden Diff hat der Orchestrierer gelesen, die Gates selbst laufen lassen.
 
 **Gates am 2026-12-01:** 129 Tests grün (82 davor), auch im Lauf ohne UTF-8-Vorgabe (vorher 37 Fehler); statische Prüfung ohne Befund (vorher sechs); Demo-Katalog unverändert R@10 1,00 · MRR 1,000 · Antwortstatus 5/7 · Gate bestanden; `lint --all` ohne Verstoß; Installer in fünf Fällen bestanden (normal zweimal, Store-Stub, alle Kandidaten scheitern, ungeeignetes `PYTHON`); `tools/bench.py`: Erstbuild für 100 · 1.000 · 10.000 Dateien 0,1 s · 0,2 s · 1,8 s, Suche p50 bei 10.000 Dateien 3 ms (Referenz 2026-11-15: 0,0 s · 0,2 s · 3,2 s und 3 ms).
 
@@ -334,4 +347,4 @@ Der Agent misst nie auf einem echten Vault (Regel aus `AGENTS.md`); Stufen 3 und
 - **Die Graph-Tests liegen in `test_wikitila_graph.py`** (Klasse `TestGraph`) und werden von der Gate-Datei geladen.
 - **ADR-010 und ADR-012 sind angenommen** (Umsetzungsauftrag des Owners). ADR-007 und ADR-008 bleiben vorgeschlagen, mit verzeichnetem Umsetzungsstand.
 
-**Folgearbeiten:** E11 (Patches der Partnerinstallation anfordern und vergleichen), Release-Schnitt 0.4.2 nach grüner Windows-CI, Release 0.5.0 nach den Entscheidungen E1, E5, E6, E9 und E13.
+**Folgearbeiten:** Push durch den Owner und der erste Lauf der CI auf Windows; Release-Schnitt (0.5.0 enthält 0.4.2) nach grüner CI; E11 (Patches der Partnerinstallation anfordern und vergleichen); E7 (`wikitila-prep`, AP 19); Owner-Messung am eigenen Katalog mit `--explain` und `--sweep-gate` (B-041, B-050).
