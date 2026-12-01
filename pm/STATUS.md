@@ -33,10 +33,10 @@
 
 ## Offen / nächster Schritt
 
-1. 🟡 **Release 0.4.2:** Branch `fix/produktionshaertung-0.4.2` pushen und Pull Request öffnen; CI auf Linux und Windows. Bei Grün: Version auf 0.4.2, Abschnitt im Changelog, Tag, Release-Worktree umstellen, Nachmessung im Referenz-Vault (Rollout, Stufe 3 im Plan).
-2. ⏳ **E11:** Die Patches der Partnerinstallation (Commits `2a29e62`, `599f3eb`) anfordern und mit der eigenen Umsetzung von B-034 und B-035 vergleichen.
-3. ⏳ **Entscheidungen für 0.5.0:** E1 (`check` endet bei Drift mit Exit 1), E5 (Antwort-Tor als Opt-in), E6 (Graph-Backend mit Sperre), E9 (versteckte Einträge aus dem Scope), E13 (`pyproject.toml`), E7 (`wikitila-prep`). E10 und E12 sind umgesetzt.
-4. ⏳ **0.5.0 — Signale und Scope:** B-031 (`check` per Exit-Code), B-037 (Antwort-Tor), B-036 (Graph-Backend), B-042 (Scope), B-041 (Ziele je Vault), B-052 (`init`), B-047 (`doctor`, mit der Konsistenzprüfung von `chunks` und `t`), B-049, B-044 (Prompts, Metaprompt), B-053.
+1. 🟡 **0.5.0 in Umsetzung, im selben Branch:** alle acht Pakete (AP 11 bis AP 18) nach den Entscheidungen vom 2026-12-01 (ADR-007, 008, 009 und 011 angenommen).
+2. ⏳ **Push und Release:** Der Owner pusht den Branch `fix/produktionshaertung-0.4.2` selbst und öffnet den Pull Request; die CI läuft dann erstmals auf Windows. Bei Grün: Version, Abschnitt im Changelog, Tag, Release-Worktree umstellen, Nachmessung im Referenz-Vault. Version und Tag stehen noch auf 0.4.1.
+3. ⏳ **E11:** Die Patches der Partnerinstallation (Commits `2a29e62`, `599f3eb`) anfordern und mit der eigenen Umsetzung von B-034 und B-035 vergleichen.
+4. ⏳ **E7:** `wikitila-prep` ins Repo (AP 19, nach 0.5.0).
 5. 🟡 **B-010:** Regression aus 0.3.0 mit 0.4.1 behoben: R@10 1,00, MRR 0,764. Bis zum Ziel 0,80 fehlen Verbesserungen für 12 Fälle auf Rang 2–9 (Plan 2026-11-27-b010-ranking); Ursachenanalyse über `validate_catalog.py --explain` (B-041).
 6. 🟡 **B-015/B-016:** Passagen-Präsenz 48 % (Top-1, volle Passagen), Coverage-Note < 1,0 auf 7/8 Negativfällen, Antwortstatus 27/44 — die Abweichungen der Antwortstatus-Ebene im Owner-Katalog prüfen (Katalogfehler wie im Beispielkatalog möglich, siehe Memory).
 7. ⏳ **B-011:** Link-Graph inkrementell bauen (inkrementeller Build bei 10.000 Dateien: 1,9 s, dominiert vom kompletten Link-Neuaufbau).

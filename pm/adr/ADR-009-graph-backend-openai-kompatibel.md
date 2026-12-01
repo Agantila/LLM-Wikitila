@@ -1,6 +1,6 @@
 # ADR-009: Graph-Extraktion mit wählbarem Backend (Ollama oder OpenAI-kompatibel)
 
-**Status:** vorgeschlagen · **Datum:** 2026-11-30 · **Bezug:** B-036, F9 (Review 2026-11-30), Plan 2026-11-30-partnerreview
+**Status:** angenommen (Entscheid des Owners am 2026-12-01) · **Datum:** 2026-11-30 · **Bezug:** B-036, F9 (Review 2026-11-30), Plan 2026-11-30-partnerreview
 
 ## Kontext
 `wikitila_graph.py` ruft in `chat()` fest Ollama auf (`/api/chat`, JSON über `format`, `think: false`). Betreiber ohne GPU oder mit schwachem Rechner können den Graphen nicht bauen, obwohl die Schnittstelle klein ist: ein Chat-Aufruf, der JSON liefert. Die Partnerinstallation hat `chat()` per Monkeypatch auf ein OpenAI-kompatibles Backend umgestellt (DeepSeek Flash); der Adapter bricht bei jeder Änderung an `wikitila_graph.py`. Dort beobachtet: Mit Standard-Reasoning lieferte ein Aufruf kein JSON (`Expecting value: line 1 column 1`), ein Testaufruf mit `max_tokens` 5 verbrauchte die Tokens vollständig fürs Reasoning; mit abgeschaltetem Thinking 0 Fehler bei 740 Dokumenten, 1,57 Dokumente/s mit 4 Workern. Ein Anbieter, ein Lauf — andere Backends sind nicht belegt.

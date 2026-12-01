@@ -1,6 +1,6 @@
 # Plan: Produktionsreife nach dem Partner-Review — Windows, Graph, Antwortvertrag, Betrieb
 
-**Datum:** 2026-11-30, Revision 2 am 2026-12-01 · **Backlog:** B-028 bis B-053 · **Status:** 🟡 (0.4.2 im Branch umgesetzt, Release-Schnitt und erster Windows-CI-Lauf offen; 0.5.0 wartet auf E1, E5, E6, E9, E13) · **Branch:** `fix/produktionshaertung-0.4.2` (0.4.2), `feat/betriebssignale` (0.5.0)
+**Datum:** 2026-11-30, Revision 2 am 2026-12-01 · **Backlog:** B-028 bis B-053 · **Status:** 🟡 (0.4.2 im Branch umgesetzt; 0.5.0 am 2026-12-01 entschieden, alle acht Pakete in Umsetzung; Release-Schnitt und erster Windows-CI-Lauf offen) · **Branch:** `fix/produktionshaertung-0.4.2` (0.4.2 und 0.5.0, der Owner pusht selbst)
 
 Revision 2 ergänzt Revision 1 um acht am Code geprüfte Befunde (N4 bis N8 und vier Entlastungen), das Lösungsdesign je Bereich bis zur Schnittstelle, die Qualitätssicherung, den Rollout und den Rückweg.
 
@@ -90,21 +90,30 @@ Der Review-Metaprompt teilt diese Lücken: Er kennt Architektur, Performance und
 
 ## 3. Entscheidungen des Owners
 
-| # | Frage | Empfehlung | ADR |
-|---|---|---|---|
-| E11 | Patches der Partnerinstallation anfordern? | **Ja, zuerst.** Vergleichen, nicht blind übernehmen; ihre Vorgaben können abweichen | — |
-| E1 | Drift als Exit 1 (breaking) oder nur `--json`? | **Beides**, Exit 1 als neuer Default ab 0.5.0; im CHANGELOG unter „Geändert“ | ADR-007 |
-| E5 | Antwort-Tor als Opt-in oder neuer Default? | **Opt-in, Vorgabe 0.** Schwellen erst nach Holdout | ADR-008 |
-| E6 | Graph-Backend für Cloud-Anbieter? | **Ja, mit Sperre** (`--allow-cloud`) | ADR-009 |
-| E9 | Versteckte Einträge standardmäßig aus dem Scope? | **Ja.** Gelöschte Notizen, die als `belegt` antworten, wiegen schwerer | ADR-011 |
-| E12 | Unlesbare Dateien im Index behalten statt entfernen? *(neu)* | **Ja.** Letzter Stand bleibt, Meldung statt Datenverlust | ADR-012 |
-| E10 | Konventionen in `AGENTS.md` verankern? | **Ja:** POSIX-Pfade, Encoding, Stub-Tests, Exit-Code-Regel, keine verfestigten Zahlen | — |
-| E4 | Pfadnormalisierung und `rationale` übernehmen? `INDEX_FORMAT` erhöhen? | **Übernehmen, ohne `INDEX_FORMAT`** (`ent` und `links` entstehen bei jedem Build neu) | ADR-010 |
-| E8 | Ziele nach Vault-Größe staffeln? | **Ziele gehören zum Vault**: erste Messung ist die Baseline, Gate mit Unterschranke | ADR-008 |
-| E2 | `refresh.py` ins Repo? | **Nein.** Mit Exit 1 genügt `build` plus `check`; die Doku zeigt die Schleife | — |
-| E3 | „Ein-Index-Betrieb mit Bedarfs-Brücke“ dokumentieren? | **Ja**, als Operations-Abschnitt mit dem Rezept, das das Archiv unberührt lässt | — |
-| E7 | `wikitila-prep` ins Repo? | **Ja, nach Entscheidung und gegen die Anforderungsliste** (5.8); der Code liegt im Partner-Vault | folgt |
-| E13 | `pyproject.toml` vorbereiten, später PyPI? | **Vorbereiten in 0.5.0, veröffentlichen erst nach Release-Prozess und Signierung** | — |
+Entscheidungen vom 2026-12-01. E1, E5, E6, E9, E13 und der Umfang von 0.5.0 hat der Owner auf Rückfrage getroffen; E2, E3, E4, E10 und E12 sind mit der Umsetzung von 0.4.2 umgesetzt. Offen bleiben E11 und E7.
+
+| # | Frage | Empfehlung | Entscheidung | ADR |
+|---|---|---|---|---|
+| E11 | Patches der Partnerinstallation anfordern? | **Ja, zuerst.** Vergleichen, nicht blind übernehmen | ⏳ Die Patches liegen weiter nicht vor; B-034 und B-035 sind inzwischen eigenständig umgesetzt | — |
+| E1 | Drift als Exit 1 (breaking) oder nur `--json`? | **Beides**, Exit 1 als neuer Default ab 0.5.0 | ✅ Exit 1 als Default, dazu `check --json`; im CHANGELOG unter „Geändert“ | ADR-007, angenommen |
+| E5 | Antwort-Tor als Opt-in oder neuer Default? | **Opt-in, Vorgabe 0** | ✅ Opt-in, Vorgabe aus; Schwellen erst nach Holdout zur Vorgabe | ADR-008, angenommen |
+| E6 | Graph-Backend für Cloud-Anbieter? | **Ja, mit Sperre** | ✅ `--backend openai` mit `--allow-cloud` für Nicht-localhost | ADR-009, angenommen |
+| E9 | Versteckte Einträge standardmäßig aus dem Scope? | **Ja** | ✅ Standardmäßig aus, `[corpus] include_hidden`. Die Partnerinstallation trägt `.wikitila-parts` dort ein oder legt den Ordner sichtbar an | ADR-011, angenommen |
+| E12 | Unlesbare Dateien im Index behalten statt entfernen? | **Ja** | ✅ Mit 0.4.2 umgesetzt | ADR-012, angenommen |
+| E10 | Konventionen in `AGENTS.md` verankern? | **Ja** | ✅ Dokumentiert: Gates, Konventionen, Commits, Arbeit mit Sub-Agents | — |
+| E4 | Pfadnormalisierung und `rationale` übernehmen? `INDEX_FORMAT` erhöhen? | **Übernehmen, ohne `INDEX_FORMAT`** | ✅ Mit 0.4.2 umgesetzt | ADR-010, angenommen |
+| E8 | Ziele nach Vault-Größe staffeln? | **Ziele gehören zum Vault** | ✅ `validate_catalog.py --min-r10` und `--min-mrr` (AP 13) | ADR-008 |
+| E2 | `refresh.py` ins Repo? | **Nein** | ✅ Doku zeigt die Schleife; mit Exit 1 genügt `check \|\| build` | — |
+| E3 | „Ein-Index-Betrieb mit Bedarfs-Brücke“ dokumentieren? | **Ja** | ✅ In `operations`, DE+EN | — |
+| E7 | `wikitila-prep` ins Repo? | **Ja, nach Entscheidung** (4.8) | ⏳ Offen; AP 19 nach 0.5.0 | folgt |
+| E13 | `pyproject.toml` vorbereiten, später PyPI? | **Vorbereiten in 0.5.0** | ✅ Vorbereiten in 0.5.0, nicht veröffentlichen | — |
+
+Zusätzlich entschieden:
+
+- **Umfang von 0.5.0:** alle acht Pakete (AP 11 bis AP 18) in diesem Branch.
+- **Indexdatei** nur für den Eigentümer lesbar (POSIX, Modus 0600), neue und bestehende Dateien (B-049).
+- **Push:** Der Owner pusht selbst. Der Agent setzt lokal fort und pusht nicht.
+- **Commits** ohne Co-Autor-Zeilen.
 
 ## 4. Lösungsdesign
 
@@ -242,7 +251,7 @@ Umgesetzt am 2026-12-01 im Branch `fix/produktionshaertung-0.4.2` (✅). Abweich
 | 9 | ✅ Vertrag und Doku: Auflösungsfelder, Umfang von `mask_secrets`, Lint-Hinweise, Betrieb (Bedarfs-Brücke, gleichzeitige Schreiber, Cloud-Laufwerke), verfestigte Zahlen | B-038, B-039, B-040, B-033 | S |
 | 10 | ✅ Dauertests (Absturz, parallel, Altindex) und `tools/bench.py`. Release-Schnitt 0.4.2 offen bis zur grünen Windows-CI | B-051 | M |
 
-### Release 0.5.0 — Signale, Tor, Backend, Scope (Vertragsänderungen nach E1, E5, E6, E9, E12)
+### Release 0.5.0 — Signale, Tor, Backend, Scope (Vertragsänderungen nach E1, E5, E6 und E9; entschieden am 2026-12-01)
 
 | AP | Inhalt | Backlog | Aufwand |
 |---|---|---|---|

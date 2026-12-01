@@ -1,6 +1,6 @@
 # ADR-011: Ein Scope für Index und Graph — versteckte Einträge standardmäßig aus
 
-**Status:** vorgeschlagen · **Datum:** 2026-11-30 · **Bezug:** B-042, F13 (Review 2026-11-30), Plan 2026-11-30-partnerreview
+**Status:** angenommen (Entscheid des Owners am 2026-12-01) · **Datum:** 2026-11-30 · **Bezug:** B-042, F13 (Review 2026-11-30), Plan 2026-11-30-partnerreview
 
 ## Kontext
 Der Index (`walk`) überspringt versteckte Ordner nur für `.git*` und zusätzlich `node_modules`; jeder andere versteckte Ordner wird indexiert. Graphify überspringt alle versteckten Ordner und Dateien. Dadurch entstehen zwei Schäden:

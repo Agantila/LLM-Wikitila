@@ -1,6 +1,6 @@
 # ADR-008: Antwort-Tor-Regel als Opt-in, Schwellen nur mit Holdout
 
-**Status:** vorgeschlagen · **Datum:** 2026-11-30 · **Bezug:** B-037, B-038, F6, F14 (Review 2026-11-30), löst die Folgeoption aus ADR-005 aus
+**Status:** angenommen (Entscheid des Owners am 2026-12-01) · **Datum:** 2026-11-30 · **Bezug:** B-037, B-038, F6, F14 (Review 2026-11-30), löst die Folgeoption aus ADR-005 aus
 
 ## Kontext
 Die Suche verbindet die Frage-Begriffe mit OR. Daher existiert zu fast jeder Frage ein Ergebnis, und das Antwort-Tor vergibt `belegt`, sobald das Top-1-Ergebnis nicht abgelöst und als bestätigt gilt — unabhängig davon, ob das Ergebnis etwas mit der Frage zu tun hat. Gemessen: Partner-Vault 10 von 10 Negativ-Fällen `belegt` (Katalog v2 und Holdout v2, 64 positiv/authority), Referenz-Vault des Owners Abstention-Signal 8/8 bei ebenfalls `belegt`, Demo-Korpus 2/2. ADR-005 hat die Abstention bewusst dem Agenten überlassen und eine Verschärfung des Tors an ein neues ADR mit Messung gebunden.

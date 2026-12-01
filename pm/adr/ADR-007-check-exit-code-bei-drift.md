@@ -1,6 +1,6 @@
 # ADR-007: `check` meldet Drift über Exit-Code und JSON
 
-**Status:** vorgeschlagen · **Datum:** 2026-11-30 · **Bezug:** B-031, F1 (Review 2026-11-30), Plan 2026-11-30-partnerreview
+**Status:** angenommen (Entscheid des Owners am 2026-12-01) · **Datum:** 2026-11-30 · **Bezug:** B-031, F1 (Review 2026-11-30), Plan 2026-11-30-partnerreview
 
 ## Kontext
 `cmd_check` liefert bei Drift `True` (neue, geänderte oder entfernte Dateien, veraltetes Indexformat), aber `main()` wertet den Rückgabewert nur für `lint` aus: `check` endet immer mit Exit 0 und meldet Drift nur im Text. Das war am 2026-11-27 bewusst so belassen worden (Plan 2026-11-27-lint-schreibvertrag: „`check` bleibt bewusst Exit 0“), dokumentiert ist nur die Absicht, den Exit-Code damals allein für `lint` einzuführen. In der Partnerinstallation musste deshalb das vault-eigene Refresh-Skript den Ausgabetext durchsuchen (`"Drift erkannt" in txt`, Review 2026-11-30 F1). Jeder Aufrufer, der nur den Exit-Code prüft (Cron, systemd, CI, Hooks, Agenten), hält einen driftenden Index für gesund, und die Suche antwortet mit veralteten Fundstellen, ohne dass es jemand merkt. Am 2026-11-30 auf einem Scratch-Korpus verifiziert: Datei geändert, `check` meldet „Drift erkannt“ und endet mit Exit 0.
