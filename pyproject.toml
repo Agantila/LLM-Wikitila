@@ -14,7 +14,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llm-wikitila"
 dynamic = ["version"]
-description = "Lokale, belegbare Suche plus Wissensgraph für Markdown-Ordner: SQLite FTS5, Antwortvertrag, nur Standardbibliothek"
+description = "Fast, evidence-backed local search & knowledge graph for Markdown and Office folders: SQLite FTS5, answer contract, pure stdlib"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {file = "LICENSE"}

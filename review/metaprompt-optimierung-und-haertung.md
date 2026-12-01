@@ -22,7 +22,7 @@ Zu prüfen sind alle Dateien des Repos, insbesondere:
 - `validate_catalog.py` (Messwerkzeug), `test_wikitila.py` (Unit-Tests)
 - `install.sh`, `wikitila`, `wikitila.cmd` (CLI-Wrapper), `config.example.toml`, `authority_register.example.json`, `golden_catalog.example.jsonl`
 - `test_wikitila_graph.py` (Stubs für Graphify und chat), `tools/bench.py`, `pyproject.toml`
-- `diagrams/generate_diagram.py`, `skills/llm-wikitila/`, `docs/`, `README.md` / `README.en.md`, `docs/agentic-setup.de.md` / `agentic-setup.en.md`
+- `diagrams/generate_diagram.py`, `skills/llm-wikitila/`, `docs/`, `README.md` / `README.de.md`, `docs/agentic-setup.de.md` / `agentic-setup.en.md`
 
 Nicht im Umfang: der Ziel-Ordner (Kunden-Vault) selbst, Ollama-/Graphify-Interna und veröffentlichte Graph-Artefakte.
 

@@ -22,7 +22,7 @@ Review all files in the repo, in particular:
 - `validate_catalog.py` (measurement tool), `test_wikitila.py` (unit tests)
 - `install.sh`, `wikitila`, `wikitila.cmd` (CLI wrappers), `config.example.toml`, `authority_register.example.json`, `golden_catalog.example.jsonl`
 - `test_wikitila_graph.py` (stubs for graphify and chat), `tools/bench.py`, `pyproject.toml`
-- `diagrams/generate_diagram.py`, `skills/llm-wikitila/`, `docs/`, `README.md` / `README.en.md`, `docs/agentic-setup.de.md` / `agentic-setup.en.md`
+- `diagrams/generate_diagram.py`, `skills/llm-wikitila/`, `docs/`, `README.md` / `README.de.md`, `docs/agentic-setup.de.md` / `agentic-setup.en.md`
 
 Out of scope: the target folder (customer vault) itself, Ollama/Graphify internals, and published graph artifacts.
 

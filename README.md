@@ -1,111 +1,111 @@
 # LLM-Wikitila
 
-**Schnelle, belegte Suche + lokaler Wissensgraph für jeden Projekt-Ordner** — ohne Vector Store, ohne Cloud, ohne Modell im Laufzeitpfad.
+**Fast, evidence-backed search + local knowledge graph for any project folder** — no vector store, no cloud, no model in the runtime path.
 
-LLM-Wikitila macht einen Projekt-Ordner (Second Brain, Dokumentations-Ordner, Markdown-Vault) in Sekunden durchsuchbar und liefert **belegte Aussagen statt bloßer Fundstellen**: Datei, Überschrift und Originalpassage, mit Authority-, Ablösungs- und Gültigkeits-Prüfung. Neben Markdown und Text werden **Office-Standard-Dateitypen direkt indexiert** — Word, Excel, PowerPoint (`.docx`/`.xlsx`/`.pptx`), LibreOffice (`.odt`/`.ods`/`.odp`), CSV/TSV und RTF ohne jedes Zusatzpaket, PDF mit dem optionalen Paket `pypdf`. Ein optionaler lokaler Wissensgraph (Graphify + kleines lokales Modell) ergänzt Navigation und Querbezüge — er ist nie die Belegquelle.
+LLM-Wikitila makes a project folder (second brain, documentation folder, Markdown vault) searchable in seconds and returns **evidence-backed answers instead of mere hits**: file, heading, and the original passage, with authority, supersession, and freshness checks. Beyond Markdown and plain text, **standard Office file types are indexed directly** — Word, Excel, PowerPoint (`.docx`/`.xlsx`/`.pptx`), LibreOffice (`.odt`/`.ods`/`.odp`), CSV/TSV, and RTF with zero extra dependencies, and PDF with the optional `pypdf` package. An optional local knowledge graph (Graphify + a small local model) adds navigation and cross-references — it is never the source of truth for answers.
 
-> English version: [README.en.md](README.en.md)
+> Deutsche Version: [README.de.md](README.de.md)
 
-## Belegte Vorteile (gemessen)
+## Evidence-backed benefits (measured)
 
-| Vorteil | Messwert |
+| Benefit | Measurement |
 |---|---|
-| Trefferquote | **R@10 1,00** auf einem 50-Fragen-Katalog; `graphify query` (Graph-RAG) erreicht 0,25 |
-| Geschwindigkeit | ~20 ms je Suche, deterministisch, kein Dienst, keine GPU |
-| Beleg statt Behauptung | Originalpassage + Zitat statt Graph-Zusammenfassung |
-| Gültigkeit statt Relevanz | Authority-Register löst ab, welche Quelle maßgeblich und noch aktuell ist |
-| Kontrolliertes „nicht belegt“ | Signale für fehlendes Wissen statt plausibler Falschantwort |
-| Kein Vector Store nötig | SQLite FTS5/BM25 reicht; Embedding ist messbar überflüssig |
-| Kein Modell im Laufzeitpfad | Decision-Modelle verschlechterten Ranking und Antwort-Tor gemessen |
+| Hit rate | **R@10 1.00** on a 50-question catalog; `graphify query` (graph RAG) reaches 0.25 |
+| Speed | ~20 ms per search, deterministic, no service, no GPU |
+| Evidence instead of claims | Original passage + quote instead of a graph summary |
+| Validity instead of relevance | The authority register resolves which source is canonical and still current |
+| Controlled "not supported" | Signals for missing knowledge instead of a plausible wrong answer |
+| No vector store required | SQLite FTS5/BM25 suffices; embeddings are measurably unnecessary |
+| No model in the runtime path | Decision models measurably worsened ranking and answer gating |
 
-Details und Messgrenzen: [docs/benefits.de.md](docs/benefits.de.md) · [docs/validation.de.md](docs/validation.de.md)
+Details and measurement limits: [docs/benefits.en.md](docs/benefits.en.md) · [docs/validation.en.md](docs/validation.en.md)
 
-## Schnellstart
+## Quick start
 
 ```bash
-# 1. In einem Projekt-Ordner einrichten (idempotent)
-./install.sh /pfad/zum/projekt-ordner          # oder: python3 wikitila.py --root <ordner> init (unter Windows: wikitila.cmd)
+# 1. Set up inside a project folder (idempotent)
+./install.sh /path/to/project-folder          # or: python3 wikitila.py --root <folder> init (under Windows: wikitila.cmd)
 
-# 2. Suchen (rund 20 ms)
-python3 wikitila.py --root /pfad/zum/projekt-ordner search "Wie hoch ist der Preis?" -k 5
+# 2. Search (~20 ms)
+python3 wikitila.py --root /path/to/project-folder search "What is the current price?" -k 5
 
-# 3. Coverage und Aktualität prüfen
-python3 wikitila.py --root /pfad/zum/projekt-ordner manifest
-python3 wikitila.py --root /pfad/zum/projekt-ordner check      # Exit 0 = aktuell, Exit 1 = Drift
-python3 wikitila.py --root /pfad/zum/projekt-ordner doctor     # Gesundheitsprüfung: Index, Register, Graph, Scope
+# 3. Check coverage and freshness
+python3 wikitila.py --root /path/to/project-folder manifest
+python3 wikitila.py --root /path/to/project-folder check      # exit 0 = current, exit 1 = drift
+python3 wikitila.py --root /path/to/project-folder doctor     # health check: index, register, graph, scope
 
-# 4. Schreibseite prüfen (Frontmatter-Konvention neuer Dateien)
-python3 wikitila.py --root /pfad/zum/projekt-ordner lint --all
+# 4. Check the write side (frontmatter convention for new files)
+python3 wikitila.py --root /path/to/project-folder lint --all
 ```
 
-Jede Antwort trägt `answer_status` (`belegt` · `widersprüchlich` · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt`), Flags wie `kanonisch` / `überholt durch` / `veraltet`, die Originalpassagen (`passages`) sowie eine Coverage-Note (`term_coverage`/`uncovered`) und einen `trace`.
+Every answer carries `answer_status` (`belegt` · `widersprüchlich` · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt`), flags such as `kanonisch` / `überholt durch` / `veraltet`, the original passages (`passages`), plus a coverage grade (`term_coverage`/`uncovered`) and a `trace`.
 
 ## Installation
 
-Für Menschen: [docs/installation.de.md](docs/installation.de.md) — Voraussetzungen, Schritt für Schritt, Fehlerbehebung.
-Für KI-Agenten: [docs/agentic-setup.de.md](docs/agentic-setup.de.md) — Installation, Nutzung, Antwortvertrag und Pflege-Regeln für Agenten (Englisch: [docs/agentic-setup.en.md](docs/agentic-setup.en.md)).
+For humans: [docs/installation.en.md](docs/installation.en.md) — prerequisites, step by step, troubleshooting.
+For AI agents: [docs/agentic-setup.en.md](docs/agentic-setup.en.md) — installation, usage, answer contract, and maintenance rules for agents (German: [docs/agentic-setup.de.md](docs/agentic-setup.de.md)).
 
-**Plattform-Hinweis:** Die Befehle in diesem README zeigen die Linux-/macOS-Notation (`python3`, `/pfad/…`). Unter Windows heißt der Interpreter `python` oder `py -3` und Pfade lauten `C:/…`; `./install.sh` und `./wikitila` (Git Bash) wählen den Interpreter selbst. Details: Abschnitt [Windows](docs/installation.de.md#windows) in der Installationsanleitung.
+**Platform note:** The commands in this README use Linux/macOS notation (`python3`, `/path/…`). On Windows the interpreter is called `python` or `py -3` and paths read `C:/…`; `./install.sh` and `./wikitila` (Git Bash) select the interpreter themselves. Details: section [Windows](docs/installation.en.md#windows) in the installation guide.
 
-## Was mitgeliefert wird
+## What's included
 
 ```
 LLM-Wikitila/
-├── wikitila.py                # Hauptwerkzeug: init · build · search · coverage · status · manifest · check · lint · doctor · eval · embed
-├── wikitila_extract.py        # Office-/PDF-Textextraktion (OOXML, ODF, CSV/TSV, RTF rein Stdlib; PDF optional mit pypdf)
-├── wikitila_graph.py          # optional: Graphify-Extraktion (Ollama oder OpenAI-kompatibel, ohne Thinking), migrate-cache, --consolidate
-├── validate_catalog.py        # Validierung gegen einen Fragenkatalog (5 Messebenen, Ziele je Vault, Split, Sweep)
-├── test_wikitila.py           # Unit-Tests (synthetischer Korpus, ohne Netz/Ollama)
-├── install.sh, wikitila, wikitila.cmd  # Installer (Hülle um `init`) und Wrapper; wählen den Interpreter selbst
-├── pyproject.toml            # Python-Paket (vorbereitet, nicht veröffentlicht: pip install -e .)
-├── tools/bench.py            # Perf-Messung auf synthetischen Korpora (Release-Checkliste)
-├── requirements-optional.txt  # optionale Abhängigkeiten des Wissensgraphen (gepinnt)
-├── config.example.toml        # Beispielkonfiguration (→ wikitila.toml)
-├── authority_register.example.json  # Vorlage für das Authority-Register
-├── golden_catalog.example.jsonl     # Vorlage für den Fragenkatalog
-├── AGENTS.md                  # Arbeitsanweisung für KI-Agenten (Entwicklung, Gates, Memory, PM)
-├── CLAUDE.md                  # Verweis auf AGENTS.md für Claude Code
-├── CHANGELOG.md               # Versionshistorie
-├── examples/demo-corpus/      # Synthetischer Mini-Ordner zum Beispielkatalog (CI-Validierung)
-├── pm/                        # Projektmanagement: Status, Backlog, Roadmap, Pläne, ADRs, Memory, Sitzungen
-├── .github/                   # CI (Tests, statische Prüfung, Demo-Validierung), Dependabot (Actions, pip), Issue-/PR-Vorlagen
-├── skills/llm-wikitila/       # Skill für KI-Agenten (mit Referenz)
-├── diagrams/                  # Stack-Kompositions-Diagramm (PNG + editierbares .excalidraw)
-├── review/                    # Review-Metaprompt (DE + EN) und Review-Berichte
-└── docs/                      # Dokumentation (deutsch + englisch)
+├── wikitila.py                # Main tool: init · build · search · coverage · status · manifest · check · lint · doctor · eval · embed
+├── wikitila_extract.py        # Office/PDF text extraction (OOXML, ODF, CSV/TSV, RTF pure stdlib; PDF optional via pypdf)
+├── wikitila_graph.py          # Optional: Graphify extraction (Ollama or OpenAI-compatible, no thinking), migrate-cache, --consolidate
+├── validate_catalog.py        # Validation against a question catalog (5 levels, targets per vault, split, sweep)
+├── test_wikitila.py           # Unit tests (synthetic corpus, no network/Ollama)
+├── install.sh, wikitila, wikitila.cmd  # installer (shell around `init`) and wrappers; select the interpreter themselves
+├── pyproject.toml            # Python package (prepared, not published: pip install -e .)
+├── tools/bench.py            # performance measurement on synthetic corpora (release checklist)
+├── requirements-optional.txt  # optional dependencies of the knowledge graph (pinned)
+├── config.example.toml        # Example configuration (→ wikitila.toml)
+├── authority_register.example.json  # Template for the authority register
+├── golden_catalog.example.jsonl     # Template for the question catalog
+├── AGENTS.md                  # Instructions for AI agents (development, gates, memory, PM)
+├── CLAUDE.md                  # Pointer to AGENTS.md for Claude Code
+├── CHANGELOG.md               # Version history
+├── examples/demo-corpus/      # Synthetic mini folder for the example catalog (CI validation)
+├── pm/                        # Project management: status, backlog, roadmap, plans, ADRs, memory, sessions
+├── .github/                   # CI (tests, static check, demo validation), Dependabot (Actions, pip), issue/PR templates
+├── skills/llm-wikitila/       # Skill for AI agents (with reference)
+├── diagrams/                  # Stack composition diagram (PNG + editable .excalidraw)
+├── review/                    # Review meta-prompt (EN + DE) and review reports
+└── docs/                      # Documentation (German + English)
 ```
 
-## Stack-Komposition
+## Stack composition
 
-![LLM-Wikitila Stack-Komposition](diagrams/stack-komposition.png)
+![LLM-Wikitila stack composition](diagrams/stack-komposition.en.png)
 
-Quelle: [diagrams/stack-komposition.excalidraw](diagrams/stack-komposition.excalidraw) — editierbar unter [excalidraw.com](https://excalidraw.com) (Datei per Drag-and-Drop öffnen); neu erzeugen mit `diagrams/generate_diagram.py`. Beschreibung der Komponenten: [docs/architecture.de.md](docs/architecture.de.md).
+Source: [diagrams/stack-komposition.en.excalidraw](diagrams/stack-komposition.en.excalidraw) — editable at [excalidraw.com](https://excalidraw.com) (drag and drop the file); regenerate with `diagrams/generate_diagram.py` (German variant: `stack-komposition.excalidraw`/`.png`). Component description: [docs/architecture.en.md](docs/architecture.en.md).
 
-## Abhängigkeiten
+## Dependencies
 
-| Baustein | Anforderung | Pflicht? |
+| Component | Requirement | Required? |
 |---|---|---|
-| Python | **≥ 3.11** (Standardbibliothek reicht für Suche + `.md`/`.txt`/OOXML/ODF/CSV/TSV/RTF) | ja |
-| SQLite mit FTS5 | in Python ≥ 3.11 enthalten | ja |
-| `pypdf` (`pip install pypdf`, gepinnt in `requirements-optional.txt`) | nur für `.pdf`-Textextraktion (rein Python, BSD-Lizenz) | optional |
-| Ollama + `maternion/ling-3.0-tiny:8b` | nur für den Wissensgraphen | optional |
-| Graphify-Paket (`python3 -m pip install -r requirements-optional.txt`, gepinnt: `graphifyy==0.4.16`, `networkx==3.6.1`) | nur für den Wissensgraphen | optional |
-| `embeddinggemma:latest` (Ollama) + `numpy` | nur für optionales Embedding | optional |
+| Python | **≥ 3.11** (standard library suffices for search + `.md`/`.txt`/OOXML/ODF/CSV/TSV/RTF) | yes |
+| SQLite with FTS5 | included in Python ≥ 3.11 | yes |
+| `pypdf` (`pip install pypdf`, pinned in `requirements-optional.txt`) | only for `.pdf` text extraction (pure Python, BSD license) | optional |
+| Ollama + `maternion/ling-3.0-tiny:8b` | only for the knowledge graph | optional |
+| Graphify package (`python3 -m pip install -r requirements-optional.txt`, pinned: `graphifyy==0.4.16`, `networkx==3.6.1`) | only for the knowledge graph | optional |
+| `embeddinggemma:latest` (Ollama) + `numpy` | only for optional embeddings | optional |
 
-Kein Docker, kein Vector-Store-Dienst, keine Cloud. Der Suchindex liegt als eine SQLite-Datei im Ziel-Ordner (`.wikitila/index.db`).
+No Docker, no vector-store service, no cloud. The search index is a single SQLite file inside the target folder (`.wikitila/index.db`).
 
-## Dokumentation
+## Documentation
 
-| Thema | Deutsch | English |
+| Topic | Deutsch | English |
 |---|---|---|
 | Installation | [docs/installation.de.md](docs/installation.de.md) | [docs/installation.en.md](docs/installation.en.md) |
-| Architektur | [docs/architecture.de.md](docs/architecture.de.md) | [docs/architecture.en.md](docs/architecture.en.md) |
-| Authority-Register | [docs/authority-register.de.md](docs/authority-register.de.md) | [docs/authority-register.en.md](docs/authority-register.en.md) |
-| Betrieb & Pflege | [docs/operations.de.md](docs/operations.de.md) | [docs/operations.en.md](docs/operations.en.md) |
-| Validierung | [docs/validation.de.md](docs/validation.de.md) | [docs/validation.en.md](docs/validation.en.md) |
-| Belegte Vorteile | [docs/benefits.de.md](docs/benefits.de.md) | [docs/benefits.en.md](docs/benefits.en.md) |
-| Agentische Installation | [docs/agentic-setup.de.md](docs/agentic-setup.de.md) | [docs/agentic-setup.en.md](docs/agentic-setup.en.md) |
+| Architecture | [docs/architecture.de.md](docs/architecture.de.md) | [docs/architecture.en.md](docs/architecture.en.md) |
+| Authority register | [docs/authority-register.de.md](docs/authority-register.de.md) | [docs/authority-register.en.md](docs/authority-register.en.md) |
+| Operations | [docs/operations.de.md](docs/operations.de.md) | [docs/operations.en.md](docs/operations.en.md) |
+| Validation | [docs/validation.de.md](docs/validation.de.md) | [docs/validation.en.md](docs/validation.en.md) |
+| Evidence-backed benefits | [docs/benefits.de.md](docs/benefits.de.md) | [docs/benefits.en.md](docs/benefits.en.md) |
+| Agentic setup | [docs/agentic-setup.de.md](docs/agentic-setup.de.md) | [docs/agentic-setup.en.md](docs/agentic-setup.en.md) |
 
-## Lizenz
+## License
 
-[MIT](LICENSE) — offen und kommerziell nutzbar. Entwickelt von AGANTILA als LLM-Wiki-Erweiterung mit Graphify und belegtem Evidenz-Vertrag.
+[MIT](LICENSE) — open and commercially usable. Developed by AGANTILA as an LLM-wiki extension with Graphify and a measured evidence contract.
