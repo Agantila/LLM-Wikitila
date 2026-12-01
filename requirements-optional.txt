@@ -13,5 +13,5 @@
 # importiert. `pip install graphify` installiert ein fremdes Paket.
 # Aktualisierungen schlägt Dependabot vor (.github/dependabot.yml, Ökosystem pip).
 pypdf==5.4.0
-graphifyy==0.4.16
+graphifyy==0.9.122
 networkx==3.6.1
