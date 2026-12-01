@@ -4,6 +4,11 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-01
+
+### Hinzugefügt
+- **Confirmed-Boost für Register-Themen.** Einträge mit `authority_confirmed: true` heben ihre kanonische Datei bei Themen-Treffer (Frage-Token im Register-`alias`, gebildet aus `id` + `scope` + `note`) auf RRF-Spitzenniveau: neuer konfigurierbarer Schlüssel `[rank].confirmed_boost` (Default 0.0175). Vorschläge (`authority_confirmed: false`) bleiben beim einordnenden Bodenwert 0.015. Bisher hob der Themen-Treffer jede kanonische Datei nur auf 0.015, was thematisch verwandte Aggregate (Design-Systeme, Muster-Kataloge, Brand-Reports) als Rang 1 nicht verdrängte. Neuer Test `test_authority_confirmed_boost_beats_unconfirmed_scope`, Vorlagenabgleich in `config.example.toml` erweitert.
+
 ## [0.5.0] — 2026-12-01
 
 Enthält die gesamte Produktionshärtung (0.4.2) nach dem Review aus einer Partnerinstallation, die Vertrags- und Betriebsverbesserungen (0.5.0) sowie direkte Unterstützung für Office-Standard-Dateitypen (ADR-013) und Qualitäts-/Performance-Härtung (B-011, AO-1 bis AO-6). Pläne: [pm/plans/2026-11-30-partnerreview.md](pm/plans/2026-11-30-partnerreview.md), [pm/plans/2026-12-01-office-dateitypen.md](pm/plans/2026-12-01-office-dateitypen.md), Review: [review/report-2026-11-30-partnervault.md](review/report-2026-11-30-partnervault.md). Darin die Vertragsänderungen für 0.5.0, am 2026-12-01 entschieden (ADR-007, 008, 009, 011 und 013). **Einmaliger Vollneubau beim ersten `build` nach dem Upgrade:** `INDEX_FORMAT` steigt von `"3"` auf `"4"` (Rohbyte-Hashing und Office-Extraktion, ADR-006).

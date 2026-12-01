@@ -36,7 +36,7 @@ try:
 except ModuleNotFoundError:  # Python < 3.11
     tomllib = None
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 MAX_FILE_BYTES = 600_000   # Vorgabe für Textdateien (Bytes); Binärcontainer über [corpus] max_binary_bytes
 # Indexformat (ADR-006): erhöhen, sobald sich ändert, was build aus einer unveränderten Datei
 # erzeugt (Parsing, Chunking, Felder, Hash). Ein abweichender Wert erzwingt beim nächsten build einen Vollneubau.
@@ -55,7 +55,7 @@ DEFAULTS = {
                "include_hidden": [],   # versteckte Einträge sind standardmäßig aus (ADR-011)
                "max_file_bytes": MAX_FILE_BYTES, "max_binary_bytes": 26_214_400, "max_extracted_chars": 600_000},
     "index": {"db": ".wikitila/index.db", "max_chunk_chars": 450, "min_chunk_chars": 40},
-    "rank": {"filename_boost": 0.004, "graph_weight": 0.05, "graph_top": 3, "rrf_k": 60, "stem_prefix": True,
+    "rank": {"filename_boost": 0.004, "graph_weight": 0.05, "graph_top": 3, "rrf_k": 60, "confirmed_boost": 0.0175, "stem_prefix": True,
              "superseded_factor": 0.8, "chunks_per_file": 1,
              # Antwort-Tor-Regel (ADR-008), Opt-in: abstain_min_len 0 schaltet sie aus. Sonst: ein im Index
              # unbekannter Begriff ab dieser Länge plus Term-Abdeckung unter abstain_max_coverage ergibt nicht_belegt.
@@ -1069,7 +1069,9 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
         for canon, m in reg.get("meta", {}).items():
             alias = (m.get("alias") or "").lower()
             if canon in meta and any(t in alias for t in qtoks):
-                sc[canon] = max(sc.get(canon, 0.0), 0.015)   # nur einordnen, starkes BM25 nicht verdrängen
+                # confirmed (Owner-Segen) hebt auf RRF-Spitzenniveau; unconfirmed bleibt einordnender Bodenwert
+                floor = r["confirmed_boost"] if m.get("confirmed") else 0.015
+                sc[canon] = max(sc.get(canon, 0.0), floor)
                 why[canon].append("kanonisch (Thema im Register)")
                 auth_events.append(f"Register-Thema: {os.path.basename(canon)}")
                 if canon not in best_chunks:

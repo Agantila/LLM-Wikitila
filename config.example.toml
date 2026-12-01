@@ -22,6 +22,8 @@ filename_boost = 0.004     # Treffer im Dateinamen
 graph_weight = 0.05        # Nachbarn der besten Dateien (Bereich 0.05 bis 0.10 gemessen, ab 0.15 fällt R@1)
 graph_top = 3
 rrf_k = 60
+confirmed_boost = 0.0175   # authority_confirmed: true im Register hebt die kanonische Datei bei Themen-Treffer auf
+                            # RRF-Spitzenniveau; unconfirmed (Vorschlag) bleibt beim einordnenden Bodenwert 0.015
 stem_prefix = true         # "Anzeigen" findet "Anzeige": Wortstamm-Präfix bei Wörtern ab 7 Zeichen
 superseded_factor = 0.8    # Dateien mit superseded_by im Frontmatter rutschen nach hinten
 chunks_per_file = 1        # wie viele Chunk-Treffer je Datei in den Score eingehen; 1 gemessen am besten (3: MRR −0,08)

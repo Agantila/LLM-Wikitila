@@ -133,6 +133,27 @@ class T(unittest.TestCase):
         r = W.search(c, cfg, "Welche Such Architektur nutzt der Vault?", 5)["results"]
         self.assertIn("00_Projektmanagement/ADR/ADR-001-Preisstufen.md", [h["path"] for h in r])
 
+    def test_authority_confirmed_boost_beats_unconfirmed_scope(self):
+        # Gleicher scope-Trigger zweimal: confirmed hebt über unconfirmed (RRF-Bodenwert vs. Spitzenniveau)
+        (self.root / "authority_register.json").write_text(json.dumps({
+            "entries": [
+                {"id": "thema-confirmed", "scope": "Safe Zones Reels Overlay Abstaende",
+                 "canonical": "01_Strategie/Preise_neu.md",
+                 "authority": "canonical", "owner": "Owner", "verified_at": "2026-11-14", "stale_after": None,
+                 "supersedes": [], "status": "accepted", "authority_confirmed": True, "note": ""},
+                {"id": "thema-proposal", "scope": "Safe Zones Reels Overlay Abstaende",
+                 "canonical": "00_Projektmanagement/ADR/ADR-001-Preisstufen.md",
+                 "authority": "canonical", "owner": "Owner", "verified_at": "2026-11-14", "stale_after": None,
+                 "supersedes": [], "status": "proposed", "authority_confirmed": False, "note": ""},
+            ]}), encoding="utf-8")
+        cfg = W.load_cfg(self.root)
+        c = self.build()
+        r = W.search(c, cfg, "Safe Zones Reels Overlay", 5)["results"]
+        paths = [h["path"] for h in r]
+        self.assertIn("01_Strategie/Preise_neu.md", paths)
+        self.assertIn("00_Projektmanagement/ADR/ADR-001-Preisstufen.md", paths)
+        self.assertLess(paths.index("01_Strategie/Preise_neu.md"), paths.index("00_Projektmanagement/ADR/ADR-001-Preisstufen.md"))
+
     def test_answer_gate_status(self):
         c = self.build()
         self.assertEqual(W.search(c, self.cfg, "Sauerteig backen", 3)["answer_status"], "nicht_belegt")
