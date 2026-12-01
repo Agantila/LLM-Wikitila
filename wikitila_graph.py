@@ -635,9 +635,9 @@ def cmd_build(a):
     detect_for_report = dict(det)
     rep = generate(G, comms, coh, labels, gods, surprises, detect_for_report,
                    {"input": 0, "output": 0}, str(ROOT), suggested_questions=questions)
-    (out / "GRAPH_REPORT.md").write_text(rep, encoding="utf-8")
+    (out / "GRAPH_REPORT.md").write_text(rep, encoding="utf-8", newline="\n")
     to_json(G, comms, str(out / "graph.json"))
-    (out / ".graphify_labels.json").write_text(json.dumps({str(k): v for k, v in labels.items()}, ensure_ascii=False), encoding="utf-8")
+    (out / ".graphify_labels.json").write_text(json.dumps({str(k): v for k, v in labels.items()}, ensure_ascii=False), encoding="utf-8", newline="\n")
     save_manifest(det["files"])
     print(f"Graph: {G.number_of_nodes()} Knoten, {G.number_of_edges()} Kanten, {len(comms)} Communities", flush=True)
 

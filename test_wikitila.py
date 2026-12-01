@@ -371,14 +371,11 @@ class T(unittest.TestCase):
 
     def test_f13_demo_corpus_reproduces_example_catalog(self):
         here = Path(__file__).resolve().parent
-        with tempfile.TemporaryDirectory() as d:
-            import shutil
-            root = Path(d) / "demo"
-            shutil.copytree(here / "examples/demo-corpus", root, ignore=shutil.ignore_patterns(".wikitila"))
-            cfg = W.load_cfg(root)
-            W.cmd_build(root, cfg)
-            c = W.require_index(root, cfg)
-            self.addCleanup(c.close)
+        root = neues_verzeichnis(self) / "demo"
+        shutil.copytree(here / "examples/demo-corpus", root, ignore=shutil.ignore_patterns(".wikitila"))
+        cfg = W.load_cfg(root)
+        W.cmd_build(root, cfg)
+        with contextlib_closing(W.require_index(root, cfg)) as c:
             for line in (here / "golden_catalog.example.jsonl").read_text(encoding="utf-8").splitlines():
                 g = json.loads(line)
                 if g["kind"] in ("positiv", "authority"):
