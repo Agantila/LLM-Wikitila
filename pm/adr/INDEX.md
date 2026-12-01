@@ -14,3 +14,4 @@
 | [ADR-010](ADR-010-graph-schnittstelle-posix-rationale.md) | Graph-Schnittstelle: POSIX-Pfade, `rationale`-Knoten, lesbarer Leser, Diagnose | angenommen (2026-12-01) | 2026-11-30 |
 | [ADR-011](ADR-011-ein-scope-versteckte-eintraege.md) | Ein Scope für Index und Graph: versteckte Einträge standardmäßig aus | angenommen (2026-12-01) | 2026-11-30 |
 | [ADR-012](ADR-012-unlesbares-bleibt-im-index.md) | Unlesbare Dateien bleiben im Index und werden gemeldet | angenommen (2026-12-01) | 2026-12-01 |
+| [ADR-013](ADR-013-office-dateitypen-im-scope.md) | Office-Standard-Dateitypen direkt im Such- und Graph-Scope | angenommen (2026-12-01) | 2026-12-01 |
