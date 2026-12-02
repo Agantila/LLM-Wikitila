@@ -6,8 +6,10 @@ Ersetzt nur den Subagenten-Schritt (Step 3B) des Graphify-Skills. Alles andere
 
 Aufruf (mit dem Python, in dem graphify installiert ist, hier /usr/bin/python3):
   wikitila_graph.py [--root DIR] bench --models a,b,c [--n 8]     Modelle vergleichen
-  wikitila_graph.py run   --model M [--workers 3] [--limit N]   Extraktion, fortsetzbar
+  wikitila_graph.py run   --model M [--workers 3] [--limit N] [--window]   Extraktion, fortsetzbar
   wikitila_graph.py build [--no-ast]                 Graph, Cluster, Bericht, Manifest
+  wikitila_graph.py stats [--json]                   Graph-Kennzahlen (nur Standardbibliothek)
+  wikitila_graph.py verify [--json] [--verbose]      Cache gegen Quelldokumente prüfen (nur Standardbibliothek)
   wikitila_graph.py migrate-cache [--write]          alte Caches umschreiben (nur Standardbibliothek)
 
 Der Cache liegt im Graphify-Cache (graphify-out/cache), Schlüssel ist der Hash
@@ -21,6 +23,7 @@ from __future__ import annotations
 import argparse, hashlib, json, os, re, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from pathlib import Path
 
 import wikitila_extract as EX
@@ -98,12 +101,15 @@ def src_norm(s) -> str:
     return str(s or "").replace("\\", "/")
 
 
-def read_doc(path: Path) -> tuple[str, str]:
-    """Liest Titel und gekürzten Kopf eines Dokuments (.md/.txt oder Office/PDF über wikitila_extract)."""
+def read_doc_full(path: Path, *, strict: bool = False) -> tuple[str, str]:
+    """Liest Titel und vollständigen Text eines Dokuments ohne Kappung (.md/.txt oder Office/PDF über wikitila_extract).
+    Mit strict=True wirft ein fehlgeschlagener Office-/PDF-Extraktor OSError statt leerem Text."""
     ext = path.suffix.lower()
     if ext in EX._EXTRACTORS:
         doc, why = EX.extract_file(path)
         if doc is None:
+            if strict:
+                raise OSError(why or "unlesbar")
             return path.stem, ""
         t = doc.body
         title = doc.title or path.stem
@@ -118,6 +124,12 @@ def read_doc(path: Path) -> tuple[str, str]:
     mt = re.search(r"^#\s+(.+)$", t, re.M)
     if mt and title == path.stem:
         title = mt.group(1).strip()
+    return title, t
+
+
+def read_doc(path: Path) -> tuple[str, str]:
+    """Liest Titel und gekürzten Kopf eines Dokuments (.md/.txt oder Office/PDF über wikitila_extract)."""
+    title, t = read_doc_full(path)
     body = t[:MAX_CHARS]
     if len(t) > MAX_CHARS:
         heads = re.findall(r"(?m)^#{2,3}\s+(.+)$", t[MAX_CHARS:])
@@ -125,9 +137,129 @@ def read_doc(path: Path) -> tuple[str, str]:
     return title, body
 
 
+def _split_block(block: str, max_chars: int) -> list[str]:
+    """Teilt einen einzelnen Block > max_chars an Satzgrenzen (`. `), nötigenfalls hart."""
+    if len(block) <= max_chars:
+        return [block]
+    parts = re.split(r"(?<=\.) +", block)
+    out: list[str] = []
+    cur = ""
+    for part in parts:
+        if not part:
+            continue
+        if len(part) > max_chars:
+            if cur:
+                out.append(cur)
+                cur = ""
+            for i in range(0, len(part), max_chars):
+                out.append(part[i:i + max_chars])
+            continue
+        cand = f"{cur} {part}" if cur else part
+        if len(cand) <= max_chars:
+            cur = cand
+        else:
+            if cur:
+                out.append(cur)
+            cur = part
+    if cur:
+        out.append(cur)
+    return out
+
+
+def windows(text: str, max_chars: int | None = None) -> list[str]:
+    """Teilt Text deterministisch in nicht-überlappende Fenster ≤ max_chars (Vorgabe: MAX_CHARS).
+    Blöcke entstehen an Leerzeilen; zu lange Einzelblöcke werden an Satzgrenzen (`. `),
+    nötigenfalls hart geteilt."""
+    limit = MAX_CHARS if max_chars is None or max_chars <= 0 else max_chars
+    s = text.strip()
+    if not s:
+        return [""]
+    if len(s) <= limit:
+        return [s]
+    raw_blocks = [b.strip() for b in re.split(r"\n\s*\n", s) if b.strip()]
+    blocks: list[str] = []
+    for b in raw_blocks:
+        if len(b) <= limit:
+            blocks.append(b)
+        else:
+            blocks.extend(_split_block(b, limit))
+    out: list[str] = []
+    cur = ""
+    for i, blk in enumerate(blocks):
+        is_head = "\n" not in blk and bool(re.match(r"^#{1,6}\s", blk))
+        if cur and is_head and i + 1 < len(blocks):
+            nxt = blocks[i + 1]
+            if len(cur) + 2 + len(blk) + 2 + len(nxt) > limit:
+                out.append(cur)
+                cur = blk
+                continue
+        cand = f"{cur}\n\n{blk}" if cur else blk
+        if len(cand) <= limit:
+            cur = cand
+        else:
+            if cur:
+                out.append(cur)
+            cur = blk
+    if cur:
+        out.append(cur)
+    return out
+
+
+def read_doc_windows(path: Path, max_chars: int | None = None) -> tuple[str, list[str]]:
+    """Liest Titel und vollständigen Text eines Dokuments als Liste von Fenstern ≤ max_chars."""
+    title, t = read_doc_full(path)
+    return title, windows(t, max_chars)
+
+
+def merge_window_results(results: list[dict]) -> dict:
+    """Führt Extraktionsergebnisse mehrerer Fenster zu einem Ergebnis zusammen:
+    erste nicht-leere summary; Entitäten dedupliziert nach (Name klein, type) bis max. 12;
+    Relationen dedupliziert nach (source klein, target klein, relation) bis max. 10."""
+    summary = ""
+    ents: list[dict] = []
+    seen_e: set[tuple[str, str]] = set()
+    rels: list[dict] = []
+    seen_r: set[tuple[str, str, str]] = set()
+    for res in results:
+        if not summary and isinstance(res.get("summary"), str) and res["summary"].strip():
+            summary = res["summary"].strip()[:300]
+        for e in res.get("entities") or []:
+            if len(ents) >= 12:
+                break
+            name = (e.get("name") or "").strip()
+            etype = (e.get("type") or "concept").strip()
+            if not name:
+                continue
+            k = (name.lower(), etype.lower())
+            if k not in seen_e:
+                seen_e.add(k)
+                ents.append({"name": name, "type": etype})
+        for r in res.get("relations") or []:
+            if len(rels) >= 10:
+                break
+            src = (r.get("source") or "").strip()
+            tgt = (r.get("target") or "").strip()
+            rel = r.get("relation") or "related_to"
+            if not src or not tgt:
+                continue
+            k = (src.lower(), tgt.lower(), rel)
+            if k not in seen_r:
+                seen_r.add(k)
+                rels.append(dict(r))
+    return {"summary": summary, "entities": ents, "relations": rels}
+
+
 class KeinJson(Exception):
     """Die Antwort enthält kein JSON-Objekt. Bei Reasoning-Modellen landet das Token-Budget oft im
     Denkteil und der sichtbare Teil bleibt leer; --extra-json schaltet das Reasoning ab."""
+
+    def __init__(self, msg: str, *, text: str = "", zaehl: dict | None = None,
+                 reasoning_zeichen: int = 0, versuch: int = 0):
+        super().__init__(msg)
+        self.text = text
+        self.zaehl = zaehl
+        self.reasoning_zeichen = reasoning_zeichen
+        self.versuch = versuch
 
 
 def parse_json(text) -> dict | None:
@@ -226,6 +358,29 @@ class Backend:
         return ((roh.get("choices") or [{}])[0].get("message") or {}).get("content") or "", {
             "prompt_eval_count": nutzung.get("prompt_tokens"), "eval_count": nutzung.get("completion_tokens")}
 
+    def reasoning_anteil(self, roh: dict) -> int:
+        """Zeichenlänge eines eventuellen Reasoning-/Thinking-Teils in der Rohantwort."""
+        if not isinstance(roh, dict):
+            return 0
+        if self.art == "ollama":
+            msg = roh.get("message") or {}
+            val = msg.get("thinking") if isinstance(msg, dict) else None
+            return len(val) if isinstance(val, str) else 0
+        choices = roh.get("choices") or []
+        msg = (choices[0].get("message") or {}) if choices and isinstance(choices[0], dict) else {}
+        if not isinstance(msg, dict):
+            return 0
+        for key in ("reasoning_content", "reasoning"):
+            val = msg.get(key)
+            if isinstance(val, str) and val:
+                return len(val)
+            if isinstance(val, dict):
+                for subkey in ("content", "text"):
+                    sv = val.get(subkey)
+                    if isinstance(sv, str) and sv:
+                        return len(sv)
+        return 0
+
 
 def chat(model: str, user: str, timeout: int = 240, *, b: "Backend | None" = None) -> tuple[dict, dict]:
     """Ein Chat-Aufruf, liefert (Extraktion, Zählwerte). Wirft KeinJson ohne Objekt in der Antwort,
@@ -237,7 +392,15 @@ def chat(model: str, user: str, timeout: int = 240, *, b: "Backend | None" = Non
     text, zaehl = b.antwort(roh)
     obj = parse_json(text)
     if obj is None:
-        raise KeinJson(f"kein JSON in der Antwort ({'leer' if not text.strip() else str(text)[:80]})")
+        reasoning_z = b.reasoning_anteil(roh)
+        comp_tok = int((zaehl or {}).get("eval_count") or 0)
+        if not str(text or "").strip() and (comp_tok > 0 or reasoning_z > 0):
+            msg = (f"kein JSON in der Antwort (leer; {comp_tok} completion_tokens, {reasoning_z} Zeichen Reasoning — "
+                   "das Token-Budget ging vermutlich ins Reasoning; bei OpenAI-kompatiblen Backends Reasoning per "
+                   "--extra-json abschalten, siehe operations)")
+        else:
+            msg = f"kein JSON in der Antwort ({'leer' if not str(text or '').strip() else str(text)[:80]})"
+        raise KeinJson(msg, text=str(text) if text is not None else "", zaehl=zaehl, reasoning_zeichen=reasoning_z)
     return normalize(obj), zaehl
 
 
@@ -368,21 +531,53 @@ def _office_scope_paths(root: Path, streng: bool = False) -> set[Path]:
     return out
 
 
+MAX_ROH_TEXT = 50   # höchstens 50 Textsicherungen je Lauf in wikitila_fehlgeschlagen.jsonl
+
+
+def _clean_zaehl(zaehl) -> dict | None:
+    """Extrahiert Token-Zählwerte (prompt_eval_count, eval_count) für die Roh-Sicherung, sonst None."""
+    if not isinstance(zaehl, dict):
+        return None
+    out = {k: zaehl[k] for k in ("prompt_eval_count", "eval_count") if zaehl.get(k) is not None}
+    return out or None
+
+
 def cmd_run(a):
     """Extraktion im Thread-Pool, fortsetzbar über den Cache. Rückgabe (done, fail); main() endet bei
-    fail > 0 mit Exit 1. --dry-run zeigt den Plan (Backend, Dokumente, geschätzte Dauer), ohne einen Aufruf."""
+    fail > 0 mit Exit 1. --dry-run zeigt den Plan (Backend, Dokumente, geschätzte Dauer), ohne einen Aufruf.
+    Endgültige KeinJson-Fehlschläge werden zur Diagnose in graphify-out/wikitila_fehlgeschlagen.jsonl
+    protokolliert (enthält Auszüge der Modellantwort, ggf. Dokumenttext)."""
     from graphify.cache import load_cached
     b = Backend(a)   # prüft URL, JSON und die Cloud-Sperre, bevor etwas geschieht
+    use_window = getattr(a, "window", False)
     det = detect_docs(streng=not b.lokal)
     supported = {".md", ".txt"} | set(EX._EXTRACTORS)
     base_docs = [p for p in document_paths(det) if p.suffix.lower() in supported and EX.extractor_verfuegbar(p.suffix)]
     docs = sorted(set(base_docs) | _office_scope_paths(ROOT, streng=not b.lokal), key=str)
-    todo = [p for p in docs if load_cached(p, ROOT) is None]
-    if a.limit:
-        todo = todo[: a.limit]
+
+    def _ist_offen(p: Path) -> bool:
+        c = load_cached(p, ROOT)
+        if c is None:
+            return True
+        if use_window and not (isinstance(c, dict) and c.get("window") is True):
+            return True
+        return False
+
+    offen_alle = [p for p in docs if _ist_offen(p)]
+    im_cache = len(docs) - len(offen_alle)
+    todo = offen_alle[: a.limit] if a.limit else offen_alle
     if getattr(a, "dry_run", False):
-        print(f"Backend {b.art} ({'lokal' if b.lokal else 'Cloud, freigegeben'}: {b.url}), Modell {b.modell}, Worker {a.workers}")
-        print(f"Dokumente {len(docs)}, im Cache {len(docs) - len(todo)}, offen {len(todo)}: ca. {len(todo)} Aufrufe")
+        fenster_aufrufe = 0
+        for p in todo:
+            try:
+                _, fens = read_doc_windows(p)
+                fenster_aufrufe += len(fens)
+            except OSError:
+                fenster_aufrufe += 1
+        print(f"Backend {b.art} ({'lokal' if b.lokal else 'Cloud, freigegeben'}: {b.url}), Modell {b.modell}, Worker {a.workers}"
+              + (" (--window)" if use_window else ""))
+        print(f"Dokumente {len(docs)}, im Cache {im_cache}, offen {len(todo)}: ca. {len(todo)} Aufrufe (ohne --window), "
+              f"ca. {fenster_aufrufe} Aufrufe (mit --window)")
         alt = ROOT / "graphify-out" / "wikitila_run_summary.json"
         if alt.exists():
             try:
@@ -393,7 +588,7 @@ def cmd_run(a):
                 print(f"Geschätzte Dauer nach dem letzten Lauf ({rate:.2f} Dokumente/s): rund {len(todo) / rate / 60:.0f} Minuten")
         print("Kein Aufruf getätigt (--dry-run).")
         return 0, 0
-    print(f"Dokumente {len(docs)}, im Cache {len(docs)-len(todo) if not a.limit else '?'}, offen {len(todo)}, "
+    print(f"Dokumente {len(docs)}, im Cache {im_cache if not a.limit else '?'}, offen {len(todo)}, "
           f"Modell {a.model}, Worker {a.workers}", flush=True)
     t0 = time.time()
     (ROOT / "graphify-out").mkdir(exist_ok=True)
@@ -403,9 +598,10 @@ def cmd_run(a):
     finally:
         log.close()
     sekunden = time.time() - t0
+    roh_gesichert = sum(1 for e in fehler if e.get("roh_gesichert"))
     write_atomic(ROOT / "graphify-out" / "wikitila_run_summary.json", json.dumps({
         "backend": b.art, "url": b.url, "cloud": not b.lokal, "modell": b.modell, "dokumente": len(todo),
-        "ok": done, "fehlgeschlagen": fail, "sekunden": round(sekunden, 1),
+        "ok": done, "fehlgeschlagen": fail, "roh_gesichert": roh_gesichert, "sekunden": round(sekunden, 1),
         "docs_pro_s": round((done + fail) / sekunden, 3) if sekunden else 0, "fehler": fehler}, ensure_ascii=False))
     return done, fail
 
@@ -413,29 +609,26 @@ def cmd_run(a):
 def _run_pool(a, todo, log, t0, b=None):
     """Extraktion im Thread-Pool, liefert (done, fail, Fehlerliste). Bis zu drei Versuche je Dokument:
     Timeout, Verbindungsfehler, HTTP 429 und 5xx mit Wartezeit; ungültiges JSON einmal reparieren;
-    andere HTTP-Fehler nicht wiederholen."""
+    andere HTTP-Fehler nicht wiederholen. Endgültige KeinJson-Antworten werden im Sammel-Thread in
+    graphify-out/wikitila_fehlgeschlagen.jsonl gesichert (kann Dokumenttext enthalten, beabsichtigt)."""
     from graphify.cache import save_cached  # Regression 0.4.0: der Import saß nur in cmd_run, jeder Erstlauf scheiterte an NameError
     done = fail = 0
     first = None  # erste Ursache gehört auf die Konsole, nicht nur ins Log
     fehler = []
+    use_window = getattr(a, "window", False)
 
-    def work(p: Path):
-        rel = rel_posix(p)
-        title, body = read_doc(p)
-        if len(body.strip()) < 60:
-            return p, {"nodes": [{"id": docid(rel), "label": title, "file_type": "document",
-                                  "source_file": rel, "source_location": None}], "edges": [], "hyperedges": []}, None
+    def _aufruf(frage: str) -> tuple[dict, dict]:
         last: Exception = RuntimeError("keine Antwort")
-        frage = fence_document(title, body)
+        aktuelle_frage = frage
         for versuch in range(3):
             try:
-                res, d = chat(a.model, frage, b=b)
-                return p, to_graphify(rel, title, res), d
+                return chat(a.model, aktuelle_frage, b=b)
             except KeinJson as e:
+                e.versuch = versuch + 1
                 last = e
                 if versuch:
                     break   # ein Reparaturversuch, danach bringt Wiederholen nichts
-                frage += REPARATUR
+                aktuelle_frage += REPARATUR
             except Exception as e:
                 last = e
                 if not ist_wiederholbar(e):
@@ -444,27 +637,90 @@ def _run_pool(a, todo, log, t0, b=None):
                     time.sleep((2, 8)[versuch])
         raise last
 
-    with ThreadPoolExecutor(max_workers=a.workers) as ex:
-        futs = {ex.submit(work, p): p for p in todo}
-        for f in as_completed(futs):
-            p = futs[f]
-            try:
-                _, g, d = f.result()
-                save_cached(p, g, ROOT)
-                done += 1
-            except Exception as e:
-                fail += 1
-                art = fehlerart(e)
-                meldung = " ".join(str(e).split())[:160] or type(e).__name__
-                first = first or meldung
-                fehler.append({"path": rel_posix(p), "art": art, "meldung": meldung})
-                log.write(f"FAIL {p} [{art}]: {str(e)[:200]}\n"); log.flush()
-            if (done + fail) % 25 == 0:
-                el = time.time() - t0
-                rate = (done + fail) / el
-                print(f"{done+fail}/{len(todo)}  fail {fail}  {rate:.2f} Dok/s  Rest ~{(len(todo)-done-fail)/max(rate,1e-6)/60:.0f} min", flush=True)
-    print(f"FERTIG {done} ok, {fail} fehlgeschlagen, {(time.time()-t0)/60:.1f} min"
-          + (f" — erste Ursache: {first} — Details in graphify-out/wikitila_run.log" if fail else ""), flush=True)
+    def work(p: Path):
+        rel = rel_posix(p)
+        if use_window:
+            title, fens = read_doc_windows(p)
+            if sum(len(w.strip()) for w in fens) < 60:
+                return p, {"nodes": [{"id": docid(rel), "label": title, "file_type": "document",
+                                      "source_file": rel, "source_location": None}], "edges": [], "hyperedges": [],
+                           "window": True}, None
+            ergebnisse, last_d = [], None
+            n = len(fens)
+            for idx, fen in enumerate(fens, 1):
+                kopf = f"Titel: {title} (Fenster {idx} von {n})"
+                res, last_d = _aufruf(fence_document(title, f"{kopf}\n\n{fen}"))
+                ergebnisse.append(res)
+            g = to_graphify(rel, title, merge_window_results(ergebnisse))
+            g["window"] = True
+            return p, g, last_d
+        title, body = read_doc(p)
+        if len(body.strip()) < 60:
+            return p, {"nodes": [{"id": docid(rel), "label": title, "file_type": "document",
+                                  "source_file": rel, "source_location": None}], "edges": [], "hyperedges": []}, None
+        res, d = _aufruf(fence_document(title, body))
+        return p, to_graphify(rel, title, res), d
+
+    roh_f = None
+    roh_count = 0
+    roh_text_count = 0
+    try:
+        with ThreadPoolExecutor(max_workers=a.workers) as ex:
+            futs = {ex.submit(work, p): p for p in todo}
+            for f in as_completed(futs):
+                p = futs[f]
+                try:
+                    _, g, d = f.result()
+                    save_cached(p, g, ROOT)
+                    done += 1
+                except Exception as e:
+                    fail += 1
+                    art = fehlerart(e)
+                    meldung = " ".join(str(e).split())[:160] or type(e).__name__
+                    first = first or meldung
+                    eintrag = {"path": rel_posix(p), "art": art, "meldung": meldung}
+                    if isinstance(e, KeinJson):
+                        text_anfang = (e.text or "")[:2000] if roh_text_count < MAX_ROH_TEXT else ""
+                        zeile = {
+                            "path": rel_posix(p),
+                            "versuch": int(e.versuch or 0),
+                            "modell": getattr(a, "model", "") or (b.modell if b else ""),
+                            "art": art,
+                            "zaehl": _clean_zaehl(e.zaehl),
+                            "reasoning_zeichen": int(e.reasoning_zeichen or 0),
+                            "text_anfang": text_anfang,
+                            "zeit": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        }
+                        gesichert = False
+                        try:
+                            if roh_f is None:
+                                (ROOT / "graphify-out").mkdir(parents=True, exist_ok=True)
+                                roh_f = open(ROOT / "graphify-out" / "wikitila_fehlgeschlagen.jsonl",
+                                             "a", encoding="utf-8", newline="\n")
+                            roh_f.write(json.dumps(zeile, ensure_ascii=False) + "\n")
+                            roh_f.flush()
+                            gesichert = True
+                            roh_count += 1
+                            if text_anfang:
+                                roh_text_count += 1
+                        except OSError:
+                            gesichert = False
+                        eintrag["roh_gesichert"] = gesichert
+                    fehler.append(eintrag)
+                    log.write(f"FAIL {p} [{art}]: {str(e)[:200]}\n"); log.flush()
+                if (done + fail) % 25 == 0:
+                    el = time.time() - t0
+                    rate = (done + fail) / el
+                    print(f"{done+fail}/{len(todo)}  fail {fail}  {rate:.2f} Dok/s  Rest ~{(len(todo)-done-fail)/max(rate,1e-6)/60:.0f} min", flush=True)
+    finally:
+        if roh_f is not None:
+            roh_f.close()
+    zusatz = ""
+    if fail:
+        zusatz = f" — erste Ursache: {first} — Details in graphify-out/wikitila_run.log"
+        if roh_count:
+            zusatz += ", Rohantworten in graphify-out/wikitila_fehlgeschlagen.jsonl"
+    print(f"FERTIG {done} ok, {fail} fehlgeschlagen, {(time.time()-t0)/60:.1f} min{zusatz}", flush=True)
     return done, fail, fehler
 
 
@@ -679,7 +935,7 @@ def cmd_migrate_cache(a):
     """Caches aus Läufen vor POSIX-Pfad und Knotentyp rationale umschreiben (nur Standardbibliothek).
     Standard ist berichten; --write schreibt atomar und ist idempotent."""
     cdir = ROOT / "graphify-out" / "cache"
-    files = sorted(cdir.glob("*.json")) if cdir.is_dir() else []
+    files = sorted(f for f in cdir.glob("*.json") if f.name != "stat-index.json") if cdir.is_dir() else []
     scanned = to_change = paths = types = 0
     for f in files:
         try:
@@ -707,6 +963,238 @@ def cmd_migrate_cache(a):
     elif to_change:
         print("danach wikitila_graph.py build und wikitila.py build" if a.write
               else "mit --write anwenden, danach wikitila_graph.py build und wikitila.py build")
+
+
+def cmd_stats(a):
+    """Kennzahlen aus graphify-out/graph.json und .graphify_labels.json (ohne Graphify-Import)."""
+    out = ROOT / "graphify-out"
+    gfile = out / "graph.json"
+    if not gfile.exists():
+        if getattr(a, "json", False):
+            print(json.dumps({
+                "present": False, "nodes": 0, "links": 0, "communities": 0,
+                "documents": 0, "entities": 0, "by_file_type": {}, "by_relation": {},
+            }, ensure_ascii=False))
+        else:
+            print("Kein graph.json — noch kein `wikitila_graph.py build`.")
+        return
+    try:
+        g = json.loads(gfile.read_text(encoding="utf-8"))
+        if not isinstance(g, dict) or not isinstance(g.get("nodes"), list) \
+                or not isinstance(g.get("links", g.get("edges", [])), list):
+            raise ValueError("kein Graph: erwartet ein Objekt mit Liste nodes")
+    except (OSError, ValueError) as e:
+        fehler(f"{gfile} unlesbar ({str(e)[:120]})")
+    nodes = [n for n in g["nodes"] if isinstance(n, dict)]
+    raw_links = g["links"] if "links" in g else g.get("edges", [])
+    links = [e for e in raw_links if isinstance(e, dict)]
+    comm_vals = set()
+    documents = entities = 0
+    by_ft: dict[str, int] = defaultdict(int)
+    by_rel: dict[str, int] = defaultdict(int)
+    for n in nodes:
+        c = n.get("community")
+        if c is not None:
+            try:
+                comm_vals.add(c)
+            except TypeError:
+                comm_vals.add(str(c))
+        ft = n.get("file_type")
+        if ft == "document":
+            documents += 1
+        if n.get("entity_type") or ft == "concept":
+            entities += 1
+        by_ft[str(ft or "unbekannt")] += 1
+    for e in links:
+        by_rel[str(e.get("relation") or "unbekannt")] += 1
+    communities = len(comm_vals)
+    if communities == 0:
+        lfile = out / ".graphify_labels.json"
+        if lfile.exists():
+            try:
+                lbls = json.loads(lfile.read_text(encoding="utf-8"))
+                if isinstance(lbls, dict):
+                    communities = len(lbls)
+            except (OSError, ValueError):
+                pass
+    data = {
+        "present": True,
+        "nodes": len(nodes),
+        "links": len(links),
+        "communities": communities,
+        "documents": documents,
+        "entities": entities,
+        "by_file_type": dict(sorted(by_ft.items())),
+        "by_relation": dict(sorted(by_rel.items())),
+    }
+    if getattr(a, "json", False):
+        print(json.dumps(data, ensure_ascii=False))
+    else:
+        print(f"Graph: {data['nodes']} Knoten, {data['links']} Kanten, {data['communities']} Communities "
+              f"({data['documents']} Dokumente, {data['entities']} Entitäten)")
+
+
+def _find_entity_spans(label: str, norm_text: str) -> tuple[bool, list[tuple[int, int]]]:
+    """Prüft, ob jedes Wort (\\w+) des normalisierten Namens mit Wortgrenze im normalisierten Text steht.
+    Liefert (vorhanden, Fundstellen-Spans für den Abstandstest)."""
+    words = re.findall(r"\w+", EX.normalize_text(label).lower())
+    if not words:
+        return False, []
+    word_spans: list[list[tuple[int, int]]] = []
+    for w in words:
+        sp = [(m.start(), m.end()) for m in re.finditer(rf"\b{re.escape(w)}\b", norm_text)]
+        if not sp:
+            return False, []
+        word_spans.append(sp)
+    if len(words) == 1:
+        return True, word_spans[0]
+    phrase_pat = r"\b" + r"\W+".join(re.escape(w) for w in words) + r"\b"
+    phrase_spans = [(m.start(), m.end()) for m in re.finditer(phrase_pat, norm_text)]
+    if phrase_spans:
+        return True, phrase_spans
+    return True, sorted(s for sp in word_spans for s in sp)
+
+
+def _spans_nah(a: list[tuple[int, int]], b: list[tuple[int, int]], max_dist: int = 300) -> bool:
+    """True, wenn mindestens ein Vorkommen aus `a` und eines aus `b` höchstens `max_dist` Zeichen auseinander liegt."""
+    i = j = 0
+    while i < len(a) and j < len(b):
+        s1, e1 = a[i]
+        s2, e2 = b[j]
+        if e1 < s2:
+            if s2 - e1 <= max_dist:
+                return True
+            i += 1
+        elif e2 < s1:
+            if s1 - e2 <= max_dist:
+                return True
+            j += 1
+        else:
+            return True
+    return False
+
+
+def cmd_verify(a):
+    """Prüft alle Dokument-Cache-Einträge (graphify-out/cache/*.json) deterministisch gegen ihre Quelldokumente
+    ohne Modell und ohne Graphify-Import. AST-Code-Caches (file_type="code") und stat-index.json werden
+    übersprungen. Nur berichtend (immer Exit 0)."""
+    cdir = ROOT / "graphify-out" / "cache"
+    files = sorted(f for f in cdir.glob("*.json") if f.name != "stat-index.json") if cdir.is_dir() else []
+    if not files:
+        if getattr(a, "json", False):
+            print(json.dumps({
+                "dokumente": 0, "unlesbar": 0,
+                "entitaeten": {"supported": 0, "absent": 0},
+                "relationen": {"supported": 0, "unsupported": 0, "absent": 0},
+                "absent_beispiele": [],
+            }, ensure_ascii=False))
+        else:
+            print("Kein Cache — noch kein `wikitila_graph.py run`.")
+        return
+
+    dokumente = unlesbar = 0
+    ent_counts = {"supported": 0, "absent": 0}
+    rel_counts = {"supported": 0, "unsupported": 0, "absent": 0}
+    absent_agg: dict[str, dict] = {}
+    verbose_rows: list[tuple[str, list[str]]] = []
+
+    for f in files:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            unlesbar += 1
+            continue
+        if not isinstance(d, dict):
+            unlesbar += 1
+            continue
+        nodes = [n for n in (d.get("nodes") or []) if isinstance(n, dict)]
+        edges = [e for e in (d.get("edges") or []) if isinstance(e, dict)]
+        doc_node = next((n for n in nodes if n.get("file_type") == "document" and n.get("source_file")), None)
+        if doc_node is None:
+            # Graphify legt AST-Code-Caches (file_type="code", kein document-Knoten) im selben cache/-Ordner ab
+            if nodes and any(n.get("file_type") == "code" for n in nodes):
+                continue
+            unlesbar += 1
+            continue
+        rel = src_norm(doc_node["source_file"])
+        doc_path = Path(rel) if Path(rel).is_absolute() else ROOT / rel
+        try:
+            _, body = read_doc_full(doc_path, strict=True)
+        except OSError:
+            unlesbar += 1
+            continue
+        dokumente += 1
+        norm_text = EX.normalize_text(body).lower()
+
+        ent_by_id: dict[str, dict] = {}
+        for n in nodes:
+            if n.get("file_type") == "document":
+                continue
+            if n.get("entity_type") or n.get("file_type") in ("concept", "rationale"):
+                nid = n.get("id")
+                if isinstance(nid, str):
+                    ent_by_id[nid] = n
+
+        ent_present: dict[str, bool] = {}
+        ent_spans: dict[str, list[tuple[int, int]]] = {}
+        doc_lines: list[str] = []
+        for nid, n in ent_by_id.items():
+            name = str(n.get("label") or "").strip()
+            ok, spans = _find_entity_spans(name, norm_text)
+            ent_present[nid] = ok
+            ent_spans[nid] = spans
+            if ok:
+                ent_counts["supported"] += 1
+                doc_lines.append(f"  Entität [supported]: {name}")
+            else:
+                ent_counts["absent"] += 1
+                doc_lines.append(f"  Entität [absent]: {name}")
+                if name:
+                    if name not in absent_agg:
+                        absent_agg[name] = {"name": name, "datei": rel, "anzahl": 0}
+                    absent_agg[name]["anzahl"] += 1
+                    if rel < absent_agg[name]["datei"]:
+                        absent_agg[name]["datei"] = rel
+
+        for e in edges:
+            src, tgt = e.get("source"), e.get("target")
+            if src not in ent_by_id or tgt not in ent_by_id:
+                continue
+            src_name = str(ent_by_id[src].get("label") or src)
+            tgt_name = str(ent_by_id[tgt].get("label") or tgt)
+            if not ent_present[src] or not ent_present[tgt]:
+                status = "absent"
+            elif _spans_nah(ent_spans[src], ent_spans[tgt], 300):
+                status = "supported"
+            else:
+                status = "unsupported"
+            rel_counts[status] += 1
+            doc_lines.append(f"  Relation [{status}]: {src_name} -> {tgt_name}")
+        verbose_rows.append((rel, doc_lines))
+
+    absent_beispiele = sorted(absent_agg.values(), key=lambda x: (-x["anzahl"], x["name"]))[:10]
+    data = {
+        "dokumente": dokumente,
+        "unlesbar": unlesbar,
+        "entitaeten": ent_counts,
+        "relationen": rel_counts,
+        "absent_beispiele": absent_beispiele,
+    }
+    if getattr(a, "json", False):
+        print(json.dumps(data, ensure_ascii=False))
+        return
+    print(f"Verifikation: {dokumente} Dokumente, {unlesbar} unlesbar — "
+          f"Entitäten: {ent_counts['supported']} supported, {ent_counts['absent']} absent — "
+          f"Relationen: {rel_counts['supported']} supported, {rel_counts['unsupported']} unsupported, {rel_counts['absent']} absent")
+    if absent_beispiele:
+        print("Häufigste absent-Entitäten:")
+        for b in absent_beispiele:
+            print(f"  {b['name']} ({b['anzahl']}x, {b['datei']})")
+    if getattr(a, "verbose", False):
+        for rel, lines in sorted(verbose_rows, key=lambda x: x[0]):
+            print(f"{rel}:")
+            for ln in lines:
+                print(ln)
 
 
 def fehler(msg: str):
@@ -745,8 +1233,14 @@ def main():
     r = sub("run"); backend_optionen(r); r.add_argument("--model", required=True); r.add_argument("--workers", type=int, default=3)
     r.add_argument("--limit", type=int, default=0)
     r.add_argument("--dry-run", action="store_true", help="nur den Plan zeigen: Backend, Dokumente, geschätzte Dauer, kein Aufruf")
+    r.add_argument("--window", action="store_true", help="lange Dokumente fensterweise statt gekürzt extrahieren")
     bu = sub("build"); bu.add_argument("--no-ast", action="store_true")
     bu.add_argument("--consolidate", action="store_true", help="Mehrwort-Entitäten gleichen Typs deterministisch zusammenführen (AO-4)")
+    st = sub("stats", help="Kennzahlen aus graph.json anzeigen (ohne Graphify-Import)")
+    st.add_argument("--json", action="store_true")
+    vf = sub("verify", help="Cache-Entitäten und -Relationen gegen die Quelldokumente prüfen (nur berichtend)")
+    vf.add_argument("--json", action="store_true")
+    vf.add_argument("--verbose", action="store_true")
     mc = sub("migrate-cache", help="alte Caches auf POSIX-Pfade und rationale-Knoten umschreiben (Standard: nur berichten)")
     mc.add_argument("--write", action="store_true")
     a = ap.parse_args()
@@ -756,7 +1250,8 @@ def main():
         fehler(f"Ordner nicht gefunden: {ROOT}")
     os.chdir(ROOT)
     try:
-        res = {"bench": cmd_bench, "run": cmd_run, "build": cmd_build, "migrate-cache": cmd_migrate_cache}[a.cmd](a)
+        res = {"bench": cmd_bench, "run": cmd_run, "build": cmd_build, "stats": cmd_stats,
+               "verify": cmd_verify, "migrate-cache": cmd_migrate_cache}[a.cmd](a)
     except ImportError as e:
         fehler(f"{e.name or e} fehlt. wikitila_graph.py braucht das Graphify-Paket (PyPI `graphifyy`) "
                "und networkx im aktuellen Python — siehe docs/installation.de.md.")
