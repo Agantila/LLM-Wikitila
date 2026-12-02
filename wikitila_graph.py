@@ -477,9 +477,36 @@ def sample_docs(n: int) -> list[Path]:
     return [d if d.is_absolute() else ROOT / d for d in docs[step::step][:n]]
 
 
+def _cloud_privacy(root: Path) -> tuple[dict, object, object]:
+    """Lädt Privacy-Regeln aus wikitila.py für Cloud-Läufe (ADR-019): Maskierung vor Versand + local_only-Prüfung."""
+    import wikitila as W
+    try:
+        cfg = W.load_cfg(root)
+    except Exception:
+        cfg = W.DEFAULTS
+    return cfg, W.ausgabe_maskierung(cfg), W
+
+
+def _ist_local_only_datei(p: Path, root: Path, cfg: dict, W) -> bool:
+    """True, wenn p laut [privacy] local_only oder Frontmatter (cloud: deny / privacy: local) lokal bleiben muss."""
+    rel = rel_posix(p, root)
+    fm = {}
+    if p.suffix.lower() == ".md":
+        try:
+            raw = p.read_text(encoding="utf-8", errors="ignore")
+            fm, _ = W.parse_doc(raw)
+        except OSError:
+            pass
+    return W.ist_local_only(rel, fm, cfg)
+
+
 def cmd_bench(a):
     b = Backend(a)   # prüft URL, JSON und die Cloud-Sperre, bevor etwas geschieht
     docs = sample_docs(a.n)
+    mk = None
+    if not b.lokal:
+        cfg_p, mk, W = _cloud_privacy(ROOT)
+        docs = [p for p in docs if not _ist_local_only_datei(p, ROOT, cfg_p, W)]
     out = {}
     for m in a.models.split(","):
         rows, tot_t, bad = [], 0.0, 0
@@ -489,9 +516,10 @@ def cmd_bench(a):
             print(f"{m}: nicht nutzbar ({e})"); continue
         for p in docs:
             title, body = read_doc(p)
+            send_title, send_body = (mk(title), mk(body)) if mk else (title, body)
             t0 = time.time()
             try:
-                res, d = chat(m, fence_document(title, body), b=b)
+                res, d = chat(m, fence_document(send_title, send_body), b=b)
                 dt = time.time() - t0
                 g = to_graphify(rel_posix(p), title, res)
                 rows.append({"doc": rel_posix(p), "s": round(dt, 1), "in": d.get("prompt_eval_count"),
@@ -554,6 +582,21 @@ def cmd_run(a):
     supported = {".md", ".txt"} | set(EX._EXTRACTORS)
     base_docs = [p for p in document_paths(det) if p.suffix.lower() in supported and EX.extractor_verfuegbar(p.suffix)]
     docs = sorted(set(base_docs) | _office_scope_paths(ROOT, streng=not b.lokal), key=str)
+    local_only_skipped = 0
+    cloud_mk = None
+    cloud_flags = {"mask_secrets": False, "mask_contacts": False}
+    if not b.lokal:
+        cfg_p, cloud_mk, W = _cloud_privacy(ROOT)
+        priv = cfg_p.get("privacy") or W.DEFAULTS["privacy"]
+        cloud_flags = {"mask_secrets": bool(priv.get("mask_secrets", True)),
+                       "mask_contacts": bool(priv.get("mask_contacts", False))}
+        filtered = []
+        for p in docs:
+            if _ist_local_only_datei(p, ROOT, cfg_p, W):
+                local_only_skipped += 1
+            else:
+                filtered.append(p)
+        docs = filtered
 
     def _ist_offen(p: Path) -> bool:
         c = load_cached(p, ROOT)
@@ -576,7 +619,8 @@ def cmd_run(a):
                 fenster_aufrufe += 1
         print(f"Backend {b.art} ({'lokal' if b.lokal else 'Cloud, freigegeben'}: {b.url}), Modell {b.modell}, Worker {a.workers}"
               + (" (--window)" if use_window else ""))
-        print(f"Dokumente {len(docs)}, im Cache {im_cache}, offen {len(todo)}: ca. {len(todo)} Aufrufe (ohne --window), "
+        extra_lo = f", local_only übersprungen {local_only_skipped}" if local_only_skipped else ""
+        print(f"Dokumente {len(docs)}, im Cache {im_cache}, offen {len(todo)}{extra_lo}: ca. {len(todo)} Aufrufe (ohne --window), "
               f"ca. {fenster_aufrufe} Aufrufe (mit --window)")
         alt = ROOT / "graphify-out" / "wikitila_run_summary.json"
         if alt.exists():
@@ -594,28 +638,35 @@ def cmd_run(a):
     (ROOT / "graphify-out").mkdir(exist_ok=True)
     log = open(ROOT / "graphify-out" / "wikitila_run.log", "a", encoding="utf-8")
     try:
-        done, fail, fehler = _run_pool(a, todo, log, t0, b)
+        done, fail, fehler = _run_pool(a, todo, log, t0, b, cloud_mk=cloud_mk, cloud_flags=cloud_flags)
     finally:
         log.close()
     sekunden = time.time() - t0
     roh_gesichert = sum(1 for e in fehler if e.get("roh_gesichert"))
     write_atomic(ROOT / "graphify-out" / "wikitila_run_summary.json", json.dumps({
         "backend": b.art, "url": b.url, "cloud": not b.lokal, "modell": b.modell, "dokumente": len(todo),
-        "ok": done, "fehlgeschlagen": fail, "roh_gesichert": roh_gesichert, "sekunden": round(sekunden, 1),
+        "ok": done, "fehlgeschlagen": fail, "roh_gesichert": roh_gesichert,
+        "local_only_uebersprungen": local_only_skipped, "maskierung_aktiv": not b.lokal,
+        "sekunden": round(sekunden, 1),
         "docs_pro_s": round((done + fail) / sekunden, 3) if sekunden else 0, "fehler": fehler}, ensure_ascii=False))
     return done, fail
 
 
-def _run_pool(a, todo, log, t0, b=None):
+def _run_pool(a, todo, log, t0, b=None, *, cloud_mk=None, cloud_flags=None):
     """Extraktion im Thread-Pool, liefert (done, fail, Fehlerliste). Bis zu drei Versuche je Dokument:
     Timeout, Verbindungsfehler, HTTP 429 und 5xx mit Wartezeit; ungültiges JSON einmal reparieren;
     andere HTTP-Fehler nicht wiederholen. Endgültige KeinJson-Antworten werden im Sammel-Thread in
-    graphify-out/wikitila_fehlgeschlagen.jsonl gesichert (kann Dokumenttext enthalten, beabsichtigt)."""
+    graphify-out/wikitila_fehlgeschlagen.jsonl gesichert (kann Dokumenttext enthalten, beabsichtigt).
+    Bei Cloud-Läufen (not b.lokal) maskiert cloud_mk den Inhalt vor Versand und protokolliert Metadaten
+    (ohne Dokumentinhalt) in graphify-out/wikitila_cloud_audit.jsonl (ADR-019)."""
     from graphify.cache import save_cached  # Regression 0.4.0: der Import saß nur in cmd_run, jeder Erstlauf scheiterte an NameError
     done = fail = 0
     first = None  # erste Ursache gehört auf die Konsole, nicht nur ins Log
     fehler = []
     use_window = getattr(a, "window", False)
+    is_cloud = bool(b is not None and not b.lokal)
+    cflags = cloud_flags or {"mask_secrets": False, "mask_contacts": False}
+    host_name = (urllib.parse.urlparse(b.url).hostname or b.url) if b is not None else ""
 
     def _aufruf(frage: str) -> tuple[dict, dict]:
         last: Exception = RuntimeError("keine Antwort")
@@ -644,24 +695,32 @@ def _run_pool(a, todo, log, t0, b=None):
             if sum(len(w.strip()) for w in fens) < 60:
                 return p, {"nodes": [{"id": docid(rel), "label": title, "file_type": "document",
                                       "source_file": rel, "source_location": None}], "edges": [], "hyperedges": [],
-                           "window": True}, None
+                           "window": True}, None, 0, 0
             ergebnisse, last_d = [], None
             n = len(fens)
+            send_title = cloud_mk(title) if cloud_mk else title
+            sent_chars = 0
             for idx, fen in enumerate(fens, 1):
-                kopf = f"Titel: {title} (Fenster {idx} von {n})"
-                res, last_d = _aufruf(fence_document(title, f"{kopf}\n\n{fen}"))
+                send_fen = cloud_mk(fen) if cloud_mk else fen
+                kopf = f"Titel: {send_title} (Fenster {idx} von {n})"
+                payload = fence_document(send_title, f"{kopf}\n\n{send_fen}")
+                sent_chars += len(payload)
+                res, last_d = _aufruf(payload)
                 ergebnisse.append(res)
             g = to_graphify(rel, title, merge_window_results(ergebnisse))
             g["window"] = True
-            return p, g, last_d
+            return p, g, last_d, sent_chars, n
         title, body = read_doc(p)
         if len(body.strip()) < 60:
             return p, {"nodes": [{"id": docid(rel), "label": title, "file_type": "document",
-                                  "source_file": rel, "source_location": None}], "edges": [], "hyperedges": []}, None
-        res, d = _aufruf(fence_document(title, body))
-        return p, to_graphify(rel, title, res), d
+                                  "source_file": rel, "source_location": None}], "edges": [], "hyperedges": []}, None, 0, 0
+        send_title, send_body = (cloud_mk(title), cloud_mk(body)) if cloud_mk else (title, body)
+        payload = fence_document(send_title, send_body)
+        res, d = _aufruf(payload)
+        return p, to_graphify(rel, title, res), d, len(payload), 1
 
     roh_f = None
+    audit_f = None
     roh_count = 0
     roh_text_count = 0
     try:
@@ -670,9 +729,28 @@ def _run_pool(a, todo, log, t0, b=None):
             for f in as_completed(futs):
                 p = futs[f]
                 try:
-                    _, g, d = f.result()
+                    _, g, d, sent_chars, sent_windows = f.result()
                     save_cached(p, g, ROOT)
                     done += 1
+                    if is_cloud and sent_chars > 0:
+                        try:
+                            if audit_f is None:
+                                (ROOT / "graphify-out").mkdir(parents=True, exist_ok=True)
+                                audit_f = open(ROOT / "graphify-out" / "wikitila_cloud_audit.jsonl",
+                                               "a", encoding="utf-8", newline="\n")
+                            audit_f.write(json.dumps({
+                                "zeit": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                "host": host_name,
+                                "modell": getattr(a, "model", "") or (b.modell if b else ""),
+                                "path": rel_posix(p),
+                                "zeichen": sent_chars,
+                                "fenster": sent_windows,
+                                "mask_secrets": cflags["mask_secrets"],
+                                "mask_contacts": cflags["mask_contacts"],
+                            }, ensure_ascii=False) + "\n")
+                            audit_f.flush()
+                        except OSError:
+                            pass
                 except Exception as e:
                     fail += 1
                     art = fehlerart(e)
@@ -715,6 +793,8 @@ def _run_pool(a, todo, log, t0, b=None):
     finally:
         if roh_f is not None:
             roh_f.close()
+        if audit_f is not None:
+            audit_f.close()
     zusatz = ""
     if fail:
         zusatz = f" — erste Ursache: {first} — Details in graphify-out/wikitila_run.log"

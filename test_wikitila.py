@@ -1155,6 +1155,9 @@ JSON_KEYS = {   # Vertrag (AP 6 / ADR-013): additive Änderungen bewusst hier pf
     "lint --all": {"checked", "ok", "notes", "violations", "excluded", "unreadable", "files"},
     "check": {"drift", "index_exists", "format_outdated", "counts", "new_changed", "removed", "unreadable",
               "unextractable", "options_changed"},   # 0.5.0 (ADR-007, ADR-013); 0.7.0: options_changed (ADR-015)
+    "verify --all": {"checked", "ok", "violations", "notes", "excluded", "unreadable", "counts", "files"},   # ADR-019
+    "triage": {"total", "by_category", "items"},   # ADR-019
+    "preflight": {"path", "status", "lint", "verify", "similar_docs", "authority_hits", "potential_conflicts"},   # ADR-019
 }
 GRAPH_LEER = {"present": False, "documents": 0, "entity_edges": 0, "resolved_entity_edges": 0,   # ohne graph.json
               "only_index": 0, "only_graph": 0}
@@ -1189,7 +1192,11 @@ class TestJsonContract(unittest.TestCase):
         cv, _ = self.obj("coverage", "Zucchini Garten", "--json")
         li, _ = self.obj("lint", "--all", "--json", rc=1)   # b.md ohne Frontmatter: Exit 1, trotzdem reines JSON
         ck, _ = self.obj("check", "--json", rc=0)   # direkt nach dem Build: kein Drift, Exit 0
-        for name, o in (("build", b), ("status", s), ("search", sr), ("coverage", cv), ("lint --all", li), ("check", ck)):
+        vf, _ = self.obj("verify", "--all", "--json", rc=0)
+        tr, _ = self.obj("triage", "--json", rc=0)
+        pf, _ = self.obj("preflight", "a.md", "--json", rc=0)
+        for name, o in (("build", b), ("status", s), ("search", sr), ("coverage", cv), ("lint --all", li),
+                        ("check", ck), ("verify --all", vf), ("triage", tr), ("preflight", pf)):
             with self.subTest(befehl=name):
                 self.assertEqual(set(o), JSON_KEYS[name])
         self.assertEqual(m, json.loads((self.root / ".wikitila/source_manifest.json").read_text(encoding="utf-8")))
@@ -2760,7 +2767,10 @@ class TestWaechter070(unittest.TestCase):
                    ("coverage", "Zugang Dienst"), ("coverage", "Zugang Dienst", "--json"),
                    ("status",), ("status", "--json"), ("manifest",), ("manifest", "--json"),
                    ("check",), ("check", "--json"), ("doctor",), ("doctor", "--json"),
-                   ("lint", "--all"), ("lint", "--all", "--json"))
+                   ("lint", "--all"), ("lint", "--all", "--json"),
+                   ("verify", "--all"), ("verify", "--all", "--json"),
+                   ("triage",), ("triage", "--json"),
+                   ("preflight", "doku/secret.md"), ("preflight", "doku/secret.md", "--json"))
         for args in befehle:
             with self.subTest(befehl=" ".join(args)):
                 r = cli_utf8("--root", str(root), *args)
@@ -2865,6 +2875,274 @@ class TestWaechter070(unittest.TestCase):
                 self.assertIn(zeile, text)            # Regel im Eintrittsblock §8
                 self.assertIn("graphify-out/", text.split("Nie:", 1)[1].split("```", 1)[0] if "Nie:" in text else
                               text.split("Never:", 1)[1].split("```", 1)[0])   # Nie: … graphify-out/ committen
+
+
+class TestSecondBrainAuditADR019(unittest.TestCase):
+    """ADR-019 (Plan 2026-12-02-second-brain-architektur-audit): Freshness-Vertrag (stale_after, search-Warnungen,
+    --refresh), durchgängige Cloud-Grenze (embed/decision/local_only/doctor), schreibseitige Belegprüfung (verify),
+    Menschen-Triage (triage), Aufnahme-Gate (preflight) und HTML-Opt-in."""
+
+    def test_stale_after_bestaetigter_eintrag_setzt_unbestaetigt(self):
+        """SB-1 / E1: Ein bestätigter Register-Eintrag mit abgelaufenem stale_after liefert
+        answer_status='belegt_gueltigkeit_unbestaetigt', ein frischer bleibt 'belegt'."""
+        root = neues_verzeichnis(self)
+        make(root, {
+            "doku/preise.md": "---\ntitle: Preise\ndescription: \"Preise.\"\n---\n# Preise\n\nDer Starter kostet 549 EUR.\n",
+        })
+        reg = {
+            "entries": [{
+                "id": "preise", "scope": "Preise Starter", "canonical": "doku/preise.md",
+                "authority": "canonical", "authority_confirmed": True, "status": "accepted",
+                "verified_at": "2024-01-01", "stale_after": "2024-12-31", "value": ["549"],
+            }]
+        }
+        (root / "authority_register.json").write_text(json.dumps(reg), encoding="utf-8")
+        cfg = W.load_cfg(root)
+        stille(W.cmd_build, root, cfg, None)
+        with contextlib_closing(W.connect(root, cfg, create=False)) as c:
+            res = W.search(c, cfg, "Preise Starter")
+        self.assertTrue(res["results"][0]["stale"])
+        self.assertFalse(res["results"][0]["unverified"])
+        self.assertEqual(res["answer_status"], "belegt_gueltigkeit_unbestaetigt")
+        self.assertIn("stale_after", res["trace"]["gate"])
+
+        # Frisches stale_after → belegt
+        reg["entries"][0]["stale_after"] = "2099-12-31"
+        (root / "authority_register.json").write_text(json.dumps(reg), encoding="utf-8")
+        cfg2 = W.load_cfg(root)
+        with contextlib_closing(W.connect(root, cfg2, create=False)) as c:
+            res2 = W.search(c, cfg2, "Preise Starter")
+        self.assertFalse(res2["results"][0]["stale"])
+        self.assertEqual(res2["answer_status"], "belegt")
+
+    def test_search_warnt_bei_format_optionen_alter_und_refresh(self):
+        """SB-2 / E2: search() warnt bei veraltetem Format, geänderten Index-Optionen und optionalem warn_stale_hours;
+        search --refresh baut inkrementell vor der Suche nach und hält stdout für --json sauber."""
+        import sqlite3
+        root = neues_verzeichnis(self)
+        make(root, {
+            "a.md": "---\ntitle: Alpha\ndescription: \"Alpha.\"\n---\n# Alpha\n\nErster Text über Kaffeemaschinen.\n",
+        })
+        self.assertEqual(cli_utf8("--root", str(root), "build").returncode, 0)
+
+        # 1. Veraltetes Format → Warnung in search
+        with contextlib_closing(sqlite3.connect(root / ".wikitila/index.db")) as c:
+            c.execute("update meta set v='1' where k='format'")
+            c.commit()
+        r = cli_utf8("--root", str(root), "search", "Kaffeemaschinen", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(any("Indexformat 1 ist veraltet" in w for w in json.loads(r.stdout)["warnings"]))
+
+        # 2. Neu bauen, dann Index-Option ändern → Warnung in search
+        self.assertEqual(cli_utf8("--root", str(root), "build").returncode, 0)
+        (root / "wikitila.toml").write_text("[index]\nmax_chunk_chars = 200\nwarn_stale_hours = 24\n", encoding="utf-8")
+        r2 = cli_utf8("--root", str(root), "search", "Kaffeemaschinen", "--json")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertTrue(any("Index-Optionen seit dem letzten Build geändert" in w for w in json.loads(r2.stdout)["warnings"]))
+
+        # 3. Neu bauen und altes meta.built setzen → warn_stale_hours greift
+        self.assertEqual(cli_utf8("--root", str(root), "build").returncode, 0)
+        with contextlib_closing(sqlite3.connect(root / ".wikitila/index.db")) as c:
+            c.execute("update meta set v='2020-01-01T00:00:00' where k='built'")
+            c.commit()
+        r3 = cli_utf8("--root", str(root), "search", "Kaffeemaschinen", "--json")
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertTrue(any("Stunden alt" in w for w in json.loads(r3.stdout)["warnings"]))
+
+        # 4. Neue Datei anlegen und mit --refresh --json suchen: findet sofort, stdout bleibt reines JSON
+        make(root, {"b.md": "---\ntitle: Bravo\ndescription: \"Bravo.\"\n---\n# Bravo\n\nEspressomühle Keramikmahlwerk.\n"})
+        r4 = cli_utf8("--root", str(root), "search", "Keramikmahlwerk", "--refresh", "--json")
+        self.assertEqual(r4.returncode, 0, r4.stderr)
+        j4 = json.loads(r4.stdout)
+        self.assertEqual(j4["results"][0]["path"], "b.md")
+        self.assertEqual(j4["answer_status"], "belegt")
+
+    def test_cloud_grenze_embed_decision_maskierung_und_doctor(self):
+        """SB-3 / E3: Remote-URLs in [embedding] und [decision] sind ohne Freigabe blockiert (Exit 2),
+        mit Freigabe werden Secrets vor dem Versand maskiert, und doctor meldet CLOUD_ENDPOINT_KONFIGURIERT."""
+        root = neues_verzeichnis(self)
+        make(root, {
+            "a.md": "---\ntitle: Zugang\ndescription: \"Zugang.\"\n---\n# Zugang\n\nSchlüssel sk-RemoteSecretKey1234567890.\n",
+        })
+        (root / "wikitila.toml").write_text(
+            '[embedding]\nenabled = true\nurl = "https://embed.example.invalid"\n'
+            '[decision]\nenabled = true\nmodel = "m"\nurl = "https://judge.example.invalid"\n',
+            encoding="utf-8",
+        )
+        cfg = W.load_cfg(root)
+        stille(W.cmd_build, root, cfg, None)
+
+        # Ohne Freigabe: WikitilaError bevor urlopen erreicht wird
+        with self.assertRaises(W.WikitilaError) as cm_e:
+            W.embed_texts(cfg, ["Hallo"])
+        self.assertIn("allow_cloud_endpoints", str(cm_e.exception))
+        with self.assertRaises(W.WikitilaError):
+            W.decide(cfg, "Frage", [("h", "t")])
+        with self.assertRaises(W.WikitilaError):
+            W.decide_systemone(cfg, "Frage", [("h", "t")])
+
+        # Mit Freigabe: Remote-Embedding maskiert Secrets vor Versand (urlopen gestubbt)
+        captured = []
+
+        class _Resp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return json.dumps({"embeddings": [[1.0, 0.0]]}).encode("utf-8")
+
+        def fake_open(req, timeout=0):
+            captured.append(json.loads(req.data.decode("utf-8")))
+            return _Resp()
+
+        with mock.patch.object(W.urllib.request, "urlopen", side_effect=fake_open):
+            vecs = W.embed_texts(cfg, ["Geheim sk-RemoteSecretKey1234567890 hier"], allow_cloud=True)
+        self.assertEqual(vecs, [[1.0, 0.0]])
+        self.assertNotIn("sk-RemoteSecretKey1234567890", captured[0]["input"][0])
+        self.assertIn("[maskiert]", captured[0]["input"][0])
+
+        # doctor meldet CLOUD_ENDPOINT_KONFIGURIERT
+        r = cli_utf8("--root", str(root), "doctor", "--json")
+        codes = {f["code"] for f in json.loads(r.stdout)["findings"]}
+        self.assertIn("CLOUD_ENDPOINT_KONFIGURIERT", codes)
+
+    def test_verify_links_zitate_zahlen_office_und_strict_numbers(self):
+        """SB-4 / E4: verify prüft tote Links, Codeblock-Ausnahmen, wörtliche Zitate (auch gegen .docx),
+        Auslassungszeichen (...), Zahlen-/Datums-/Versions-Treue und --strict-numbers (fünf vs. five)."""
+        from test_wikitila_extract import make_docx
+        root = neues_verzeichnis(self)
+        make_docx(
+            root / "quelle/vertrag.docx",
+            title="Vertrag 2026",
+            paragraphs=[("Heading2", "Preise"), (None, "Das Paket Starter kostet 549 EUR und gilt ab 2026-01-01 in Version v0.7.0.")],
+        )
+        make(root, {
+            "quelle/artikel.md": "---\ntitle: Artikel\ndescription: \"Artikel.\"\n---\n# Artikel\n\n"
+                                 "The system uses five deterministic stages for validation and reporting.\n",
+            "wiki/ok.md": (
+                "---\ntitle: OK\ndescription: \"OK.\"\n---\n# OK\n\n"
+                "Externer Link [Web](https://example.com) und Code `[[nicht_existent]]` werden ignoriert.\n\n"
+                "```markdown\n[Tot im Code](fehlt.md)\n```\n\n"
+                "Laut [Vertrag](../quelle/vertrag.docx) gilt für 549 EUR:\n\n"
+                "> Das Paket Starter kostet 549 EUR ... Version v0.7.0.\n"
+            ),
+            "wiki/fehler.md": (
+                "---\ntitle: Fehler\ndescription: \"Fehler.\"\n---\n# Fehler\n\n"
+                "Siehe [[gibts_nicht]] und [Kaputt](weg.md).\n\n"
+                "Zitat aus [Vertrag](../quelle/vertrag.docx) mit falscher Zahl:\n\n"
+                "> Das Paket Starter kostet 599 EUR und gilt ab 2026-01-01 in Version v0.7.0.\n\n"
+                "Erfundenes Zitat aus [Artikel](../quelle/artikel.md):\n\n"
+                "> Dieser Satz steht nirgendwo im verlinkten Originalartikel.\n"
+            ),
+            "wiki/zahlwort.md": (
+                "---\ntitle: Zahlwort\ndescription: \"Zahlwort.\"\n---\n# Zahlwort\n\n"
+                "Laut [Artikel](../quelle/artikel.md) nutzt das System fünf Stufen:\n\n"
+                "> The system uses five deterministic stages for validation and reporting.\n"
+            ),
+        })
+        # 1. Saubere Datei (inkl. Zitat gegen .docx mit Auslassungszeichen) → Exit 0
+        r_ok = cli_utf8("--root", str(root), "verify", "wiki/ok.md", "--json")
+        self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+        self.assertEqual(json.loads(r_ok.stdout)["violations"], [])
+
+        # 2. Fehlerhafte Datei → broken_link (2), number_mismatch (1), quote_not_found (1), Exit 1
+        r_bad = cli_utf8("--root", str(root), "verify", "wiki/fehler.md", "--json")
+        self.assertEqual(r_bad.returncode, 1)
+        j_bad = json.loads(r_bad.stdout)
+        self.assertEqual(j_bad["counts"], {"broken_link": 2, "quote_not_found": 1, "number_mismatch": 1})
+
+        # 3. Zahlwort (fünf vs. five): ohne --strict-numbers ok, mit --strict-numbers number_mismatch (Exit 1)
+        r_norm = cli_utf8("--root", str(root), "verify", "wiki/zahlwort.md", "--json")
+        self.assertEqual(r_norm.returncode, 0, r_norm.stdout)
+        r_strict = cli_utf8("--root", str(root), "verify", "wiki/zahlwort.md", "--strict-numbers", "--json")
+        self.assertEqual(r_strict.returncode, 1)
+        self.assertEqual(json.loads(r_strict.stdout)["counts"]["number_mismatch"], 1)
+
+    def test_triage_sammelt_offene_faelle_und_exit_codes(self):
+        """SB-5 / E6: triage bündelt abgelaufene stale_after, unbestätigte Register-Vorschläge,
+        Frontmatter↔Register-Konflikte und (mit --with-verify) Belegverstöße; Exit 1 bei Fällen, 0 wenn leer."""
+        root = neues_verzeichnis(self)
+        make(root, {
+            "doku/preise.md": "---\ntitle: Preise\ndescription: \"Preise.\"\nstatus: superseded\nsuperseded_by: fehlt.md\n---\n# Preise\n\nPreis 549 EUR.\n",
+            "doku/entwurf.md": "---\ntitle: Entwurf\ndescription: \"Entwurf.\"\n---\n# Entwurf\n\nSiehe [[toter_link]].\n",
+        })
+        reg = {
+            "entries": [
+                {"id": "preise", "canonical": "doku/preise.md", "authority": "canonical",
+                 "authority_confirmed": True, "status": "accepted", "stale_after": "2020-01-01"},
+                {"id": "entwurf", "canonical": "doku/entwurf.md", "authority": "canonical",
+                 "authority_confirmed": False, "status": "proposed"},
+            ]
+        }
+        (root / "authority_register.json").write_text(json.dumps(reg), encoding="utf-8")
+        self.assertEqual(cli_utf8("--root", str(root), "build").returncode, 0)
+
+        r = cli_utf8("--root", str(root), "triage", "--with-verify", "--json")
+        self.assertEqual(r.returncode, 1)
+        j = json.loads(r.stdout)
+        self.assertIn("stale_authority", j["by_category"])
+        self.assertIn("unconfirmed_authority", j["by_category"])
+        self.assertIn("authority_conflict", j["by_category"])
+        self.assertIn("evidence_violations", j["by_category"])
+
+        # Sauberer Vault → Exit 0
+        root2 = neues_verzeichnis(self)
+        make(root2, {"doku/ok.md": "---\ntitle: OK\ndescription: \"OK.\"\n---\n# OK\n\nGültiger Text.\n"})
+        self.assertEqual(cli_utf8("--root", str(root2), "build").returncode, 0)
+        r2 = cli_utf8("--root", str(root2), "triage", "--json")
+        self.assertEqual(r2.returncode, 0)
+        self.assertEqual(json.loads(r2.stdout)["total"], 0)
+
+    def test_preflight_reject_review_ok_und_html_opt_in(self):
+        """SB-6 / E5: preflight weist Lint-/Belegverstöße ab (Exit 1), meldet Register-Konflikte als review (Exit 0),
+        saubere Dateien als ok (Exit 0); .html ist Opt-in (nicht im Standard-Scope, wirkt aber wenn in include_ext)."""
+        root = neues_verzeichnis(self)
+        make(root, {
+            "doku/preise_aktuell.md": "---\ntitle: Preise aktuell\ndescription: \"Preise.\"\n---\n# Preise aktuell\n\nStarter kostet 549 EUR.\n",
+            "doku/neu_konflikt.md": "---\ntitle: Preise Starter\ndescription: \"Neue Preisnotiz.\"\n---\n# Preise Starter\n\nStarter kostet 699 EUR im neuen Modell.\n",
+            "doku/neu_kaputt.md": "# Ohne Frontmatter\n\nSiehe [[nicht_da]].\n",
+            "doku/neu_sauber.md": "---\ntitle: Gartenplan\ndescription: \"Garten.\"\n---\n# Gartenplan\n\nTomaten und Basilikum auf dem Südbalkon.\n",
+            "web/snapshot.html": "<html><head><title>Snapshot</title></head><body><h1>Quellenarchiv</h1><p>EinzigartigerWebBegriff2026.</p></body></html>",
+        })
+        reg = {
+            "entries": [{
+                "id": "preise", "scope": "Preise Produktlinie", "aliases": ["Starter"],
+                "canonical": "doku/preise_aktuell.md", "authority": "canonical",
+                "authority_confirmed": True, "value": ["549"],
+            }]
+        }
+        (root / "authority_register.json").write_text(json.dumps(reg), encoding="utf-8")
+        self.assertEqual(cli_utf8("--root", str(root), "build").returncode, 0)
+
+        # 1. reject (Frontmatter fehlt + toter Link) → Exit 1
+        r_rej = cli_utf8("--root", str(root), "preflight", "doku/neu_kaputt.md", "--json")
+        self.assertEqual(r_rej.returncode, 1)
+        j_rej = json.loads(r_rej.stdout)
+        self.assertEqual(j_rej["status"], "reject")
+        self.assertTrue(j_rej["lint"]["errors"])
+        self.assertTrue(j_rej["verify"]["violations"])
+
+        # 2. review (berührt kanonisches Register-Thema + abweichender Zahlenwert 699 vs 549) → Exit 0
+        r_rev = cli_utf8("--root", str(root), "preflight", "doku/neu_konflikt.md", "--json")
+        self.assertEqual(r_rev.returncode, 0)
+        j_rev = json.loads(r_rev.stdout)
+        self.assertEqual(j_rev["status"], "review")
+        self.assertTrue(j_rev["authority_hits"])
+        self.assertTrue(j_rev["authority_hits"][0]["potential_value_conflict"])
+        self.assertTrue(j_rev["potential_conflicts"])
+
+        # 3. ok (sauber, kein Register-Konflikt) → Exit 0
+        r_ok = cli_utf8("--root", str(root), "preflight", "doku/neu_sauber.md", "--json")
+        self.assertEqual(r_ok.returncode, 0)
+        self.assertEqual(json.loads(r_ok.stdout)["status"], "ok")
+
+        # 4. HTML Opt-in: standardmäßig nicht im Index; mit include_ext = [".md", ".html"] sofort auffindbar
+        r_no = cli_utf8("--root", str(root), "search", "EinzigartigerWebBegriff2026", "--json")
+        self.assertEqual(json.loads(r_no.stdout)["answer_status"], "nicht_belegt")
+        (root / "wikitila.toml").write_text('[corpus]\ninclude_ext = [".md", ".html"]\n', encoding="utf-8")
+        self.assertEqual(cli_utf8("--root", str(root), "build").returncode, 0)
+        r_yes = cli_utf8("--root", str(root), "search", "EinzigartigerWebBegriff2026", "--json")
+        j_yes = json.loads(r_yes.stdout)
+        self.assertEqual(j_yes["answer_status"], "belegt")
+        self.assertEqual(j_yes["results"][0]["path"], "web/snapshot.html")
 
 
 def contextlib_closing(c):

@@ -924,6 +924,57 @@ class TestGraphBackend(unittest.TestCase):
         # Doppelte Kante (doc_1 -> ent_api_int) dedupliziert
         self.assertEqual(len([e for e in new_edges if e["source"] == "doc_1" and e["target"] == "ent_api_int"]), 1)
 
+    def test_cloud_maskierung_local_only_und_audit_log(self):
+        """ADR-019 (AP 2 / SB-3): Bei einem Cloud-Backend (--allow-cloud) werden Secrets/Kontakte vor dem
+        Versand maskiert, Dateien unter [privacy] local_only oder mit Frontmatter cloud: deny übersprungen,
+        und Metadaten ohne Dokumentinhalt in graphify-out/wikitila_cloud_audit.jsonl protokolliert."""
+        (self.root / "wikitila.toml").write_text(
+            '[privacy]\nmask_secrets = true\nmask_contacts = true\nlocal_only = ["privat/**"]\n',
+            encoding="utf-8",
+        )
+        ok_doc = self.root / "10_Projekt/Oeffentlich.md"
+        lo_glob = self.root / "privat/Geheim.md"
+        lo_fm = self.root / "10_Projekt/Lokal.md"
+        make(self.root, {
+            "10_Projekt/Oeffentlich.md": (
+                "---\ntitle: Dienstzugang\n---\n# Dienstzugang\n\n"
+                "Verbindung mit Schlüssel sk-LiveSecretToken1234567890 und Kontakt alice@example.com für das Team.\n"
+            ),
+            "privat/Geheim.md": "---\ntitle: Privat\n---\n# Privat\n\nStreng vertrauliche Notiz über interne Gehälter und Verträge.\n",
+            "10_Projekt/Lokal.md": "---\ntitle: Lokal\ncloud: deny\n---\n# Lokal\n\nDarf diesen Rechner niemals verlassen, egal was kommt.\n",
+        })
+        sent_payloads: list[str] = []
+
+        def fake_chat(model, user, timeout=240, **_):
+            sent_payloads.append(user)
+            return json.loads(json.dumps(RES)), {}
+
+        store = {}
+        args = NS(backend="openai", url="https://api.example.invalid/v1", model="m", workers=1,
+                  limit=0, allow_cloud=True)
+        with stubs(self.root, detection([ok_doc, lo_glob, lo_fm]), store, fake_chat), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(G.cmd_run(args), (1, 0))
+        # Nur die eine freigegebene Datei wurde gesendet — und zwar maskiert!
+        self.assertEqual(len(sent_payloads), 1)
+        self.assertNotIn("sk-LiveSecretToken1234567890", sent_payloads[0])
+        self.assertNotIn("alice@example.com", sent_payloads[0])
+        self.assertIn("[maskiert]", sent_payloads[0])
+        # Summary meldet local_only_uebersprungen = 2 und maskierung_aktiv = True
+        summary = json.loads((self.root / "graphify-out/wikitila_run_summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["local_only_uebersprungen"], 2)
+        self.assertTrue(summary["maskierung_aktiv"])
+        # Audit-Log enthält Metadaten, aber keinen Dokumentinhalt und kein Secret
+        audit_path = self.root / "graphify-out/wikitila_cloud_audit.jsonl"
+        self.assertTrue(audit_path.is_file())
+        audit_raw = audit_path.read_text(encoding="utf-8")
+        self.assertNotIn("sk-LiveSecretToken", audit_raw)
+        self.assertNotIn("Dienstzugang", audit_raw)
+        row = json.loads(audit_raw.splitlines()[0])
+        self.assertEqual((row["host"], row["path"], row["fenster"], row["mask_secrets"], row["mask_contacts"]),
+                         ("api.example.invalid", "10_Projekt/Oeffentlich.md", 1, True, True))
+        self.assertGreater(row["zeichen"], 0)
+
     # ---------- Roh-Sicherung, Reasoning-Diagnose, OpenAI-Payload ----------
 
     def test_fehlgeschlagene_antwort_wird_roh_gesichert(self):

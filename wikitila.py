@@ -5,11 +5,14 @@ Nur Standardbibliothek (numpy nur, wenn das optionale Embedding an ist).
 Eine SQLite-Datei: FTS5 (BM25), Link-Graph, Entitäten aus Graphify, optionale Vektoren.
 
   wikitila.py build   [--root DIR] [--json]  Index aufbauen oder aktualisieren (inkrementell)
-  wikitila.py search  "Frage" [-k 5] [--json]
+  wikitila.py search  "Frage" [-k 5] [--refresh] [--json]
   wikitila.py coverage "Frage" [--json]      Coverage-Note (Antwortabdeckung, ohne Ranking)
   wikitila.py eval    golden.jsonl [--variants]   Messung gegen ein Golden Set
   wikitila.py lint    [datei | --all] [--json]   Schreibseite prüfen (Frontmatter-Konvention)
-  wikitila.py embed                          optional: Vektoren mit einem Ollama-Modell
+  wikitila.py verify  [datei | --all] [--strict-numbers] [--json]  Links, Zitate und Zahlen gegen Originale prüfen
+  wikitila.py triage  [--with-verify] [--json]   Offene menschliche Entscheidungen bündeln
+  wikitila.py preflight <datei> [--strict-numbers] [--json]  Aufnahme-Gate (lint + verify + Konflikt-Vorprüfung)
+  wikitila.py embed   [--allow-cloud]        optional: Vektoren mit einem Ollama-Modell
   wikitila.py status | manifest [--json] | check  Indexzustand, Source-Manifest, Index-/Quellstand-Abgleich
                                                 (--json: auf stdout nur das JSON-Objekt, Warnungen auf stderr;
                                                 check endet bei Drift mit Exit 1)
@@ -20,8 +23,9 @@ Konfiguration: <root>/wikitila.toml (siehe config.example.toml).
 """
 from __future__ import annotations
 
-import argparse, contextlib, fnmatch, hashlib, io, json, math, os, re, sys, time, urllib.error, urllib.request
+import argparse, contextlib, fnmatch, hashlib, io, json, math, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 
 import wikitila_extract as EX
@@ -61,7 +65,9 @@ DEFAULTS = {
                "max_file_bytes": MAX_FILE_BYTES, "max_binary_bytes": 26_214_400, "max_extracted_chars": 600_000},
     "index": {"db": ".wikitila/index.db", "max_chunk_chars": 450, "min_chunk_chars": 40,
               # weitere flache Frontmatter-Zeilen, die durchsuchbar sind (ADR-017, Opt-in; z. B. ["tags", "type"])
-              "frontmatter_fields": []},
+              "frontmatter_fields": [],
+              # Opt-in-Alterswarnung in search() (ADR-019): 0 = aus; > 0 warnt, wenn meta.built älter als N Stunden ist.
+              "warn_stale_hours": 0},
     "rank": {"filename_boost": 0.004, "graph_weight": 0.05, "graph_top": 3, "rrf_k": 60, "confirmed_boost": 0.0175, "stem_prefix": True,
              "superseded_factor": 0.8, "chunks_per_file": 1,
              # Antwort-Tor-Regel (ADR-008), Opt-in: abstain_min_len 0 schaltet sie aus. Sonst: ein im Index
@@ -81,12 +87,19 @@ DEFAULTS = {
     "privacy": {"mask_secrets": True,
                 # Kontaktdaten (E-Mail, Telefon, IBAN) in Textausgaben maskieren — nur auf Opt-in (ADR-016):
                 # die Regeln haben Fehlalarmrisiko auf Nummern im Inhalt.
-                "mask_contacts": False},
+                "mask_contacts": False,
+                # Durchgängige Cloud-Grenze (ADR-019): Nicht-localhost-URLs in [embedding]/[decision] verlangen
+                # ausdrückliche Freigabe; local_only schließt Dateien/Ordner hart von jedem Cloud-Versand aus.
+                "allow_cloud_endpoints": False,
+                "local_only": []},
     "lint": {"require": ["title", "description"],
              "status_values": ["draft", "stable", "deprecated", "superseded"],   # superseded wertet der Index ab
              "exclude": ["index.md", "log.md", "README.md", "CHANGELOG.md",
                          "CLAUDE.md", "AGENTS.md", "MASTER.md", "copy_*", "*template*"],
              "since": ""},
+    "verify": {"check_links": True, "check_quotes": True, "check_numbers": True,
+               "strict_numbers": False, "min_quote_chars": 20,
+               "exclude": ["CHANGELOG.md", "README*.md", "*template*"]},
 }
 
 STOP = set("""der die das den dem des ein eine einen einem einer und oder ist sind wird werden wie was wer wo welche welcher
@@ -118,7 +131,7 @@ def load_register(root: Path, cfg: dict) -> dict:
     Rückgabe: {"superseded_by": {alt -> neu}, "supersedes": {neu -> [alt]}, "meta": {pfad -> {…}}}.
     Leeres Register (Datei fehlt oder nicht aktiv) => leere Karten, die Suche läuft unverändert.
     """
-    out = {"superseded_by": {}, "supersedes": {}, "meta": {}, "warnings": []}
+    out = {"superseded_by": {}, "supersedes": {}, "meta": {}, "entries": [], "warnings": []}
     if not cfg.get("authority", {}).get("enabled", True):
         return out
     rel = str((cfg.get("authority", {}) or {}).get("register", "") or "").strip()
@@ -166,12 +179,16 @@ def load_register(root: Path, cfg: dict) -> dict:
             aliases = []
             warn.append(f"Authority-Register: '{name}' aliases ist keine Liste — ignoriert")
         texte = {"id": s(e.get("id")), "scope": s(e.get("scope")), "note": s(e.get("note"))}
-        out["meta"][canon] = {
+        tier = s(e.get("trust_tier")).strip() or None
+        meta_entry = {
+            "id": name,
+            "canonical": canon,
             "authority": e.get("authority"),
             "stale_after": stale,
             "status": e.get("status"),
             "verified_at": e.get("verified_at"),
             "confirmed": e.get("authority_confirmed") is True,
+            "trust_tier": tier,
             "value": vals,
             # Alias-Lage je Trefferregel: `alias` ist der Text für die alte Teilstring-Regel, `alias_woerter`
             # die Wortmenge aus id/scope (und note, falls ausdrücklich eingeschaltet), `alias_gruppen`
@@ -181,14 +198,23 @@ def load_register(root: Path, cfg: dict) -> dict:
             "alias_gruppen": [g for g in (tokens(x) for x in aliases) if g] if "aliases" in felder else [],
             "note": texte["note"],
         }
+        out["meta"][canon] = meta_entry
         sup = e.get("supersedes") or []
         if not isinstance(sup, list):
             warn.append(f"Authority-Register: '{e.get('id') or canon}' supersedes ist keine Liste — ignoriert")
             sup = []
+        valid_sup = []
         for old in sup:
             if isinstance(old, str) and old and old != canon:
                 out["superseded_by"][old] = canon
                 out["supersedes"].setdefault(canon, []).append(old)
+                valid_sup.append(old)
+        out["entries"].append({
+            "id": name, "canonical": canon, "authority": e.get("authority"),
+            "stale_after": stale, "status": e.get("status"), "verified_at": e.get("verified_at"),
+            "confirmed": e.get("authority_confirmed") is True, "trust_tier": tier,
+            "supersedes": valid_sup,
+        })
     return out
 
 
@@ -320,6 +346,40 @@ def ausgabe_maskierung(cfg: dict):
     if s and k:
         return lambda x: mask_kontakte(mask(x))
     return mask if s else mask_kontakte if k else (lambda x: x)
+
+
+def host_ist_lokal(url: str) -> bool:
+    """localhost, 127.0.0.1, ::1 oder ohne Host. Alles andere verlässt den Rechner (ADR-009 / ADR-019)."""
+    return (urllib.parse.urlparse(url).hostname or "").strip("[]").lower() in ("", "localhost", "127.0.0.1", "::1")
+
+
+def pruefe_cloud_freigabe(url: str, cfg: dict, zweck: str, *, allow_cloud: bool = False) -> bool:
+    """Prüft die Cloud-Grenze (ADR-019): lokal → False; extern ohne Freigabe → WikitilaError (Exit 2);
+    extern mit Freigabe ([privacy] allow_cloud_endpoints = true oder --allow-cloud) → True."""
+    if host_ist_lokal(url):
+        return False
+    p = cfg.get("privacy") or DEFAULTS["privacy"]
+    if allow_cloud or p.get("allow_cloud_endpoints"):
+        return True
+    raise WikitilaError(
+        f"{zweck}: {url} liegt nicht auf diesem Rechner. Mit einem Cloud-Endpunkt verlassen Dokumentinhalte den "
+        "Rechner — ausdrücklich freigeben über [privacy] allow_cloud_endpoints = true oder --allow-cloud."
+    )
+
+
+def ist_local_only(rel: str, fm: dict | None, cfg: dict) -> bool:
+    """True, wenn eine Datei lokal bleiben muss und nie an einen Cloud-Endpunkt gesendet werden darf (ADR-019):
+    Muster aus [privacy] local_only oder Frontmatter cloud: deny / privacy: local."""
+    p = cfg.get("privacy") or DEFAULTS["privacy"]
+    pats = p.get("local_only") or []
+    if pats and ignored(src_norm(rel), pats):
+        return True
+    if fm:
+        if str(fm.get("cloud") or "").strip().lower() in ("deny", "false", "no", "never", "local"):
+            return True
+        if str(fm.get("privacy") or "").strip().lower() in ("local", "local_only", "private"):
+            return True
+    return False
 
 
 # ---------- Ignore (gitignore-light) ----------
@@ -990,10 +1050,12 @@ def file_scores(lists: list[list[int]], cpath: dict, k: int, per_file: int = 1) 
     return sc
 
 
-def embed_texts(cfg, texts: list[str]) -> list[list[float]]:
+def embed_texts(cfg, texts: list[str], *, allow_cloud: bool = False) -> list[list[float]]:
     e = cfg["embedding"]
+    is_cloud = pruefe_cloud_freigabe(e["url"], cfg, "Embedding", allow_cloud=allow_cloud)
+    payload_texts = [ausgabe_maskierung(cfg)(t) for t in texts] if is_cloud else texts
     req = urllib.request.Request(e["url"].rstrip("/") + "/api/embed",
-                                 json.dumps({"model": e["model"], "input": texts}).encode(),
+                                 json.dumps({"model": e["model"], "input": payload_texts}).encode(),
                                  {"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=300) as resp:
@@ -1019,16 +1081,20 @@ def dense_list(c, cfg, q: str, n=60) -> list[int]:
 
 def decide(cfg, q: str, cands: list[tuple[str, str]]) -> list[float]:
     d = cfg["decision"]
-    lines = "\n".join(f"[{i}] {h}: {s[:d['chars']]}" for i, (h, s) in enumerate(cands))
+    is_cloud = pruefe_cloud_freigabe(d["url"], cfg, "Decision-Modell")
+    mk = ausgabe_maskierung(cfg) if is_cloud else (lambda x: x)
+    q_send = mk(q)
+    lines = "\n".join(f"[{i}] {mk(h)}: {mk(s)[:d['chars']]}" for i, (h, s) in enumerate(cands))
     schema = {"type": "object", "properties": {"scores": {"type": "array", "items": {"type": "object",
               "properties": {"index": {"type": "integer"}, "score": {"type": "number"}}, "required": ["index", "score"]}}},
               "required": ["scores"]}
     payload = {"model": d["model"], "stream": False, "think": False, "format": schema, "options": {"temperature": 0},
                "messages": [{"role": "system", "content": "You are a relevance judge for a search system. Return one score "
                              "between 0.0 and 1.0 per numbered passage, judged only from the passage content."},
-                            {"role": "user", "content": f"Query: {q}\n\nPassages:\n{lines}"}]}
-    req = urllib.request.Request(d["url"] + "/api/chat", json.dumps(payload).encode(), {"Content-Type": "application/json"})
-    res = json.loads(json.load(urllib.request.urlopen(req, timeout=60))["message"]["content"])
+                            {"role": "user", "content": f"Query: {q_send}\n\nPassages:\n{lines}"}]}
+    req = urllib.request.Request(d["url"].rstrip("/") + "/api/chat", json.dumps(payload).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        res = json.loads(json.load(resp)["message"]["content"])
     out = [0.0] * len(cands)
     for s in res["scores"]:
         if 0 <= s["index"] < len(cands):
@@ -1039,18 +1105,22 @@ def decide(cfg, q: str, cands: list[tuple[str, str]]) -> list[float]:
 def decide_systemone(cfg, q: str, cands: list[tuple[str, str]]) -> list[float]:
     """LAYA-Vertrag (docs: laya-serve): POST /v1/systemone, Frage vom Typ noul je Fundstelle."""
     d = cfg["decision"]
+    is_cloud = pruefe_cloud_freigabe(d["url"], cfg, "Decision-Modell")
+    mk = ausgabe_maskierung(cfg) if is_cloud else (lambda x: x)
+    q_send = mk(q)
     headers = {"Content-Type": "application/json"}
     tok = os.environ.get(d["token_env"], "")
     if tok:
         headers["Authorization"] = "Bearer " + tok
     out = []
     for head, text in cands:
-        body = {"state": {"question": q, "passage": f"{head}: {text[:d['chars']]}"},
+        body = {"state": {"question": q_send, "passage": f"{mk(head)}: {mk(text)[:d['chars']]}"},
                 "questions": {"relevant": {"type": "noul", "instructions": "Does the passage contain the answer to the question? Answer true only if the passage itself states the answer."}}}
         if d["model"]:
             body["model"] = d["model"]  # Ollama (/v1/systemone) verlangt das Modell, laya-serve nicht
         req = urllib.request.Request(d["url"].rstrip("/") + "/v1/systemone", json.dumps(body).encode(), headers)
-        res = json.load(urllib.request.urlopen(req, timeout=30))
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            res = json.load(resp)
         out.append(max(0.0, min(1.0, float(res["answers"]["relevant"]["noul"]))))
     return out
 
@@ -1135,6 +1205,25 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
     if unr:   # ein Teil des Index ist von unbekannter Frische — vor den Register-Hinweisen, weil es jede Antwort betrifft
         why["_warn"].append(f"{len(unr)} Datei(en)/Ordner beim letzten Build nicht lesbar — letzter Indexstand "
                             "(wikitila.py status für Details)")
+    # ADR-019 (SB-2): Index-Format, Options-Fingerabdruck und optionales Index-Alter in search() melden,
+    # damit nach einem Upgrade oder Optionen-Wechsel kein stiller Drift entsteht.
+    fmt = index_format(c)
+    if fmt is not None and fmt != INDEX_FORMAT:
+        why["_warn"].append(f"Indexformat {fmt} ist veraltet (aktuell {INDEX_FORMAT}) — `wikitila.py build` ausführen")
+    else:
+        opt_diff = optionen_geaendert(c, cfg)
+        if opt_diff:
+            why["_warn"].append(f"Index-Optionen seit dem letzten Build geändert ({', '.join(opt_diff)}) — `wikitila.py build` ausführen")
+    warn_h = int((cfg.get("index") or {}).get("warn_stale_hours") or 0)
+    if warn_h > 0:
+        row_b = c.execute("select v from meta where k='built'").fetchone()
+        if row_b and row_b[0]:
+            try:
+                age_h = (datetime.now() - datetime.strptime(row_b[0], "%Y-%m-%dT%H:%M:%S")).total_seconds() / 3600.0
+                if age_h > warn_h:
+                    why["_warn"].append(f"Index ist {int(age_h)} Stunden alt (Stand {row_b[0]}) — `wikitila.py check` oder `build` prüfen")
+            except ValueError:
+                pass
     why["_warn"].extend(reg.get("warnings", []))
     auth_events: list[str] = []   # für den Trace: welche Register-Regeln gezogen haben
     fq = fts_query(q, r["stem_prefix"])
@@ -1376,6 +1465,8 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
         answer_status = "widersprüchlich"; gate_reason = "abgelöste Quelle im Ergebnis (Auflösung sichtbar)"
     elif out and out[0].get("unverified"):
         answer_status = "belegt_gueltigkeit_unbestaetigt"; gate_reason = "Top-1-Gültigkeit nicht bestätigt"
+    elif out and out[0].get("stale"):
+        answer_status = "belegt_gueltigkeit_unbestaetigt"; gate_reason = "Top-1-Quelle veraltet (stale_after überschritten)"
     else:
         answer_status = "belegt"; gate_reason = "Top-1 belegt"
     if unmatched:
@@ -1411,6 +1502,12 @@ def require_query(q: str) -> None:
 
 
 def cmd_search(root, cfg, a):
+    if getattr(a, "refresh", False):
+        if getattr(a, "json", False):
+            with contextlib.redirect_stdout(sys.stderr):
+                cmd_build(root, cfg, argparse.Namespace(json=False))
+        else:
+            cmd_build(root, cfg, argparse.Namespace(json=False))
     with contextlib.closing(require_index(root, cfg)) as c:
         require_query(a.query)
         t0 = time.time()
@@ -1463,20 +1560,35 @@ def cmd_coverage(root, cfg, a):
 
 
 # ---------- Embedding (optional) ----------
-def cmd_embed(root, cfg):
+def cmd_embed(root, cfg, a=None):
     try:
         import numpy as np
     except ImportError:
         raise WikitilaError("embed braucht numpy (`pip install numpy`). Embedding ist optional, die Suche läuft ohne.")
+    allow_cloud = bool(getattr(a, "allow_cloud", False))
     with contextlib.closing(require_index(root, cfg)) as c:
-        _embed(c, cfg, np)
+        _embed(c, cfg, np, root=root, allow_cloud=allow_cloud)
 
 
-def _embed(c, cfg, np):
-    rows = c.execute("select rowid, title, head, body from t").fetchall()
+def _embed(c, cfg, np, *, root: Path | None = None, allow_cloud: bool = False):
+    is_cloud = pruefe_cloud_freigabe(cfg["embedding"]["url"], cfg, "Embedding", allow_cloud=allow_cloud)
+    rows = c.execute("select rowid, title, head, body, path from t").fetchall()
     have = {h for (h,) in c.execute("select h from emb")}
+    local_only_cache: dict[str, bool] = {}
+    skipped_local = 0
     todo = []
-    for cid, t, h, b in rows:
+    for cid, t, h, b, path in rows:
+        if is_cloud:
+            if path not in local_only_cache:
+                fm = {}
+                if root is not None and path.lower().endswith(LINT_EXT):
+                    raw, _ = read_source(root, path)
+                    if raw:
+                        fm, _ = parse_doc(raw)
+                local_only_cache[path] = ist_local_only(path, fm, cfg)
+            if local_only_cache[path]:
+                skipped_local += 1
+                continue
         txt = (t + " | " + h + "\n" + b)[:900]
         hh = hashlib.sha1(txt.encode()).hexdigest()
         if hh not in have:
@@ -1484,7 +1596,7 @@ def _embed(c, cfg, np):
     t0 = time.time()
     for i in range(0, len(todo), 32):
         batch = todo[i:i + 32]
-        vs = np.array(embed_texts(cfg, [x[2] for x in batch]), dtype="float32")
+        vs = np.array(embed_texts(cfg, [x[2] for x in batch], allow_cloud=allow_cloud), dtype="float32")
         norm = np.linalg.norm(vs, axis=1, keepdims=True)
         vs /= np.where(norm == 0, 1, norm)   # Nullvektor nicht durch 0 teilen
         for (cid, hh, _), v in zip(batch, vs):
@@ -1492,7 +1604,8 @@ def _embed(c, cfg, np):
         c.commit()
     c.execute("delete from emb where cid not in (select rowid from t)")
     c.commit()
-    print(f"Vektoren: {len(todo)} neu, {len(rows)} gesamt, {time.time()-t0:.0f}s, Modell {cfg['embedding']['model']}")
+    extra = f", {skipped_local} local_only übersprungen" if skipped_local else ""
+    print(f"Vektoren: {len(todo)} neu, {len(rows)} gesamt{extra}, {time.time()-t0:.0f}s, Modell {cfg['embedding']['model']}")
 
 
 # ---------- Messung ----------
@@ -2256,6 +2369,16 @@ def doctor_befunde(root: Path, cfg: dict, a) -> list[dict]:
         add("hinweis", "CLOUD_ORDNER", f"Der Ordner liegt in einem Cloud-Laufwerk ({cloud[0]}).",
             ".wikitila/ von der Synchronisation ausschließen; bei Bedarf geladene Platzhalter laden beim "
             "Indexieren den ganzen Bestand herunter.")
+    # ADR-019: Remote-Endpunkte in [embedding] oder [decision] sichtbar melden
+    remote_eps = []
+    if cfg.get("embedding", {}).get("enabled") and not host_ist_lokal(cfg["embedding"].get("url", "")):
+        remote_eps.append(f"embedding ({cfg['embedding']['url']})")
+    if cfg.get("decision", {}).get("enabled") and not host_ist_lokal(cfg["decision"].get("url", "")):
+        remote_eps.append(f"decision ({cfg['decision']['url']})")
+    if remote_eps:
+        add("hinweis", "CLOUD_ENDPOINT_KONFIGURIERT",
+            f"Externer Endpunkt konfiguriert (nicht localhost): {', '.join(remote_eps)}.",
+            "Prüfen, ob Dokumentinhalte diesen Rechner verlassen dürfen ([privacy] allow_cloud_endpoints / local_only).")
     if os.name == "nt" and len(str(root)) > 150:
         add("hinweis", "PFAD_LAENGE", f"Der Pfad des Ordners ist {len(str(root))} Zeichen lang.",
             "Lange Pfade in Windows freischalten oder den Ordner höher im Baum anlegen (Installation, Abschnitt Windows).")
@@ -2402,6 +2525,21 @@ def cmd_doctor(root: Path, cfg: dict, a) -> bool:
     return n_befund > 0
 
 
+def cmd_verify(root: Path, cfg: dict, a) -> bool:
+    import wikitila_verify as VF
+    return VF.cmd_verify(sys.modules[__name__], root, cfg, a)
+
+
+def cmd_triage(root: Path, cfg: dict, a) -> bool:
+    import wikitila_verify as VF
+    return VF.cmd_triage(sys.modules[__name__], root, cfg, a)
+
+
+def cmd_preflight(root: Path, cfg: dict, a) -> bool:
+    import wikitila_verify as VF
+    return VF.cmd_preflight(sys.modules[__name__], root, cfg, a)
+
+
 def main():
     # In Pipes hängt die Ausgabe sonst vom Zeichensatz des Systems ab (unter Windows die Codepage, nicht UTF-8)
     # und Zeichen wie → oder ≥ ließen den Aufruf abbrechen. Vor allen Meldungen, auch den frühen Fehlern.
@@ -2422,13 +2560,19 @@ def main():
     sp = ap.add_subparsers(dest="cmd", required=True)
     for name in ("build", "status", "manifest", "check"):   # --json: auf stdout nur das Objekt, Hinweise und Warnungen auf stderr
         sp.add_parser(name).add_argument("--json", action="store_true")
-    sp.add_parser("embed")
+    em = sp.add_parser("embed"); em.add_argument("--allow-cloud", action="store_true")
     i = sp.add_parser("init"); i.add_argument("--json", action="store_true")
     d = sp.add_parser("doctor"); d.add_argument("--json", action="store_true"); d.add_argument("--deep", action="store_true")
     d.add_argument("--fix", action="store_true"); d.add_argument("--lint", action="store_true")
-    s = sp.add_parser("search"); s.add_argument("query"); s.add_argument("-k", type=positive_int, default=5); s.add_argument("--json", action="store_true")
+    s = sp.add_parser("search"); s.add_argument("query"); s.add_argument("-k", type=positive_int, default=5)
+    s.add_argument("--refresh", action="store_true"); s.add_argument("--json", action="store_true")
     cv = sp.add_parser("coverage"); cv.add_argument("query"); cv.add_argument("--json", action="store_true")
     l = sp.add_parser("lint"); l.add_argument("path", nargs="?"); l.add_argument("--all", action="store_true"); l.add_argument("--json", action="store_true")
+    vf = sp.add_parser("verify"); vf.add_argument("path", nargs="?"); vf.add_argument("--all", action="store_true")
+    vf.add_argument("--strict-numbers", action="store_true"); vf.add_argument("--json", action="store_true")
+    tr = sp.add_parser("triage"); tr.add_argument("--with-verify", action="store_true"); tr.add_argument("--json", action="store_true")
+    pf = sp.add_parser("preflight"); pf.add_argument("path"); pf.add_argument("--strict-numbers", action="store_true")
+    pf.add_argument("--json", action="store_true")
     e = sp.add_parser("eval"); e.add_argument("golden"); e.add_argument("--variants", action="store_true"); e.add_argument("--misses", action="store_true")
     a = ap.parse_args()
     root = Path(a.root).resolve()
@@ -2441,13 +2585,15 @@ def main():
             rc = cmd_init(root, a)
         else:
             cfg = load_cfg(root)
-            cmds = {"build": lambda: cmd_build(root, cfg, a), "embed": lambda: cmd_embed(root, cfg),
+            cmds = {"build": lambda: cmd_build(root, cfg, a), "embed": lambda: cmd_embed(root, cfg, a),
                     "status": lambda: cmd_status(root, cfg, a), "manifest": lambda: cmd_manifest(root, cfg, a),
                     "check": lambda: cmd_check(root, cfg, a), "search": lambda: cmd_search(root, cfg, a),
                     "coverage": lambda: cmd_coverage(root, cfg, a), "eval": lambda: cmd_eval(root, cfg, a),
-                    "lint": lambda: cmd_lint(root, cfg, a), "doctor": lambda: cmd_doctor(root, cfg, a)}
+                    "lint": lambda: cmd_lint(root, cfg, a), "doctor": lambda: cmd_doctor(root, cfg, a),
+                    "verify": lambda: cmd_verify(root, cfg, a), "triage": lambda: cmd_triage(root, cfg, a),
+                    "preflight": lambda: cmd_preflight(root, cfg, a)}
             rc = cmds[a.cmd]()
-        if rc and a.cmd in ("lint", "check", "doctor"):   # Prüfkriterium verletzt → Exit 1 (ADR-007)
+        if rc and a.cmd in ("lint", "check", "doctor", "verify", "triage", "preflight"):   # Prüfkriterium verletzt → Exit 1 (ADR-007 / ADR-019)
             sys.exit(1)
     except WikitilaError as e:
         print(f"FEHLER: {e}", file=sys.stderr)

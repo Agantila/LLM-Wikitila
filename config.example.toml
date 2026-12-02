@@ -3,6 +3,7 @@
 
 [corpus]
 include_ext = [".md", ".txt", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".csv", ".tsv", ".rtf", ".pdf"]
+# Optional (Opt-in, ADR-019): ".html", ".htm" ergänzen, um lokal gespeicherte Web-Snapshots per Stdlib-Extraktor zu indexieren.
 # gitignore-ähnliche Muster. Vorgabe: dieselbe Datei, die Graphify nutzt.
 ignore_file = ".graphifyignore"
 extra_ignore = [".wikitila/", "graphify-out/", "~$*"]
@@ -20,6 +21,7 @@ min_chunk_chars = 40
 # ganzen Bestand: build erkennt den Wechsel am gespeicherten Fingerabdruck (ADR-015) und baut vollständig neu;
 # check, status und doctor melden die Abweichung (options_changed, INDEX_OPTIONEN), solange das nicht geschah.
 frontmatter_fields = []    # weitere flache Frontmatter-Zeilen, die durchsuchbar sind (z. B. ["tags", "type"]); Opt-in (ADR-017)
+warn_stale_hours = 0       # Opt-in (ADR-019): 0 = aus; > 0 warnt in search(), wenn der Index älter als N Stunden ist
 
 [rank]
 filename_boost = 0.004     # Treffer im Dateinamen
@@ -62,6 +64,8 @@ chars = 400
 mask_secrets = true        # Schlüssel und Passwörter erscheinen nie in Fundstellen (die Dateien bleiben auffindbar)
 mask_contacts = false      # Opt-in (ADR-016): E-Mail, Telefon und IBAN in Fundstellen ebenfalls maskieren. Vorgabe aus,
                             # weil die Regeln Nummern im Inhalt (Bestellnummern, Daten) treffen können.
+allow_cloud_endpoints = false  # ADR-019: Nicht-localhost-URLs in [embedding]/[decision] verlangen ausdrückliche Freigabe
+local_only = []            # ADR-019: Pfad-/Glob-Muster (z. B. ["privat/**"]), die lokal suchbar bleiben, aber nie an eine Cloud gehen
 
 [authority]
 enabled = true             # Authority-Register (kanonische Quelle, Ablösung, Freshness) anwenden
@@ -77,3 +81,11 @@ status_values = ["draft", "stable", "deprecated", "superseded"]   # andere Werte
 # exclude: Muster auf Dateiname oder Pfad, ohne Groß-/Kleinschreibung; geprüft werden nur .md-Dateien
 exclude = ["index.md", "log.md", "README.md", "CHANGELOG.md", "CLAUDE.md", "AGENTS.md", "MASTER.md", "copy_*", "*template*"]
 since = ""                 # optional JJJJ-MM-TT: nur Dateien prüfen, die seit diesem Datum geändert wurden
+
+[verify]                   # Schreibseitige Beleg-, Zitat-, Zahlen- und Link-Prüfung (ADR-019): wikitila.py verify
+check_links = true         # interne Wikilinks und relative Markdown-Links auf Existenz prüfen
+check_quotes = true        # Blockzitate mit lokalem Quellenverweis zeichenweise gegen Original prüfen (inkl. Office/PDF)
+check_numbers = true       # Zahlen, Daten und Versionen in Zitaten und Begleitsätzen streng prüfen
+strict_numbers = false     # true (oder --strict-numbers): auch Zahlwörter (fünf vs. 5 / five) als Abweichung werten
+min_quote_chars = 20       # kürzere Blockquotes überspringen
+exclude = ["CHANGELOG.md", "README*.md", "*template*"]
