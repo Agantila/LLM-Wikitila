@@ -10,15 +10,17 @@ Gegenüberstellung von LLM-Wikitila mit einem **reinen Graph-Rack (GraphRAG)** u
 | Reine Link-Suche | folgt nur Verweisen, kein Volltext-Ranking | im Stack nur als kleiner Booster (Gewicht 0,05) |
 | **LLM-Wikitila** | Volltext + deterministische Verknüpfungen + Authority/Freshness + Belegvertrag | R@10 **1,00**, MRR 0,785, p95 ~35 ms |
 
-## Die sieben Vorteile
+## Zentrale Vorteile
 
 1. **Deutlich höhere Trefferquote.** R@10 1,00 gegenüber 0,25 beim Graph-Rack. Der Graph allein findet „welche Datei beantwortet das“ kaum; er ist Navigation, nicht Finder.
 2. **Schnell und deterministisch.** ~20 ms, ohne Dienst, GPU oder Docker; BM25 und Link-Graph sind reproduzierbar.
 3. **Beleg statt Behauptung.** Jede Antwort trägt Datei, Überschrift und Originalpassage. Graph-Zusammenfassungen allein sind kein Beleg — sie können Fehler verdichten.
-4. **Gültigkeit statt nur Relevanz.** Graph-RAG kennt Relevanz, nicht Geltung. Das Authority-Register entscheidet, welche Quelle maßgeblich und noch aktuell ist (Preis 299/499/699 → 549/899/1.199 automatisch aufgelöst).
+4. **Gültigkeit statt nur Relevanz.** Graph-RAG kennt Relevanz, nicht Geltung. Das Authority-Register entscheidet, welche Quelle maßgeblich und noch aktuell ist (Preis 299/499/699 → 549/899/1.199 automatisch aufgelöst; abgelaufene `stale_after`-Termine erzwingen `belegt_gueltigkeit_unbestaetigt`).
 5. **Kontrolliertes „nicht belegt“.** Das Antwort-Tor weist fehlendes Wissen aus (Status + `unmatched_terms`/`top1_missing_terms`), statt eine plausible Falschantwort zu liefern.
 6. **Kein Vector Store nötig.** Ein Embedding brachte nur in einer frühen Messung bis +0,18 MRR; die Endpipeline erreicht R@10 1,00 ohne Vektoren. Kein Dienst, keine 80-MB-Vektordatenbank.
 7. **Kein Modell im Laufzeitpfad.** Decision-Modelle verschlechterten Ranking (MRR 0,659/0,617 gegen 0,794) und Antwort-Tor (AUC 0,70/0,78 gegen 0,94). Modelle bleiben dem einmaligen Graph-Aufbau und einem optionalen Pflege-Lint vorbehalten.
+8. **Schreibseitige Belegprüfung & Aufnahme-Gate (`v0.7.0`, ADR-019).** `verify` prüft Wikilinks/Markdown-Links, wörtliche Blockquotes gegen Originale (inkl. Office/PDF) sowie Zahlen/Daten/Versionen rein mit der Python-Standardbibliothek; `preflight` bündelt `lint`, `verify`, FTS5-Ähnlichkeit und Register-Konflikte in einem Gate; `triage` sammelt offene menschliche Entscheidungen.
+9. **Durchgängige Local-First-Cloud-Grenze (`v0.7.0`, ADR-019).** Alle optionalen Remote-Pfade (`wikitila_graph.py`, `[embedding]`, `[decision]`) verlangen explizites `--allow-cloud` oder `[privacy] allow_cloud_endpoints`, maskieren Geheimnisse/Kontakte vor dem Versand, überspringen `local_only`-/`cloud: deny`-Dateien und führen ein metadatenreines Audit-Log (`graphify-out/wikitila_cloud_audit.jsonl`).
 
 ## Grenzen (ehrlich)
 

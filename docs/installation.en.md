@@ -4,7 +4,7 @@
 
 | Component | Requirement | Needed for |
 |---|---|---|
-| Python | ≥ 3.11 (standard library) | Search + Office formats (`.md`/`.txt`/OOXML/ODF/CSV/TSV/RTF) — always |
+| Python | ≥ 3.11 (standard library) | Search, write verification (`verify`/`triage`/`preflight`), and `.md`/`.txt`/OOXML/ODF/CSV/TSV/RTF/opt-in `.html` — always |
 | SQLite FTS5 | included in Python ≥ 3.11 | Search — always |
 | `pypdf` | `python3 -m pip install pypdf` (or `pip install -e ".[pdf]"`, pinned in `requirements-optional.txt`) | `.pdf` text extraction (optional, pure Python, BSD license) |
 | Ollama | installed and running | Knowledge graph (optional) |
@@ -102,12 +102,14 @@ The interpreter provided this way can be passed to `install.sh` and the wrapper 
 ## Verification
 
 ```bash
-python3 wikitila.py --root . status      # Index state
-python3 wikitila.py --root . manifest    # Coverage report (scope, exclusions)
-python3 wikitila.py --root . check       # Index/source consistency (no drift? exit 1 on drift since 0.5.0)
-python3 wikitila.py --root . doctor      # health check: index, register, graph, scope (exit 1 on an issue)
-python3 wikitila.py --root . coverage "question"  # answer coverage up-front (coverage grade)
-python3 -m unittest test_wikitila        # self-tests (synthetic corpus, no network)
+python3 wikitila.py --root . status             # Index state
+python3 wikitila.py --root . manifest           # Coverage report (scope, exclusions)
+python3 wikitila.py --root . check              # Index/source consistency (exit 1 on drift)
+python3 wikitila.py --root . doctor             # Health check: index, register, graph, scope, cloud endpoints (exit 1 on findings)
+python3 wikitila.py --root . verify --all       # Verify links, verbatim quotes, and numbers against originals
+python3 wikitila.py --root . triage             # Open human decision queue (unconfirmed/stale register & verify findings)
+python3 wikitila.py --root . coverage "question"  # Answer coverage up-front (coverage grade)
+bash tools/gates.sh                             # All six quality gates (unit tests, ruff, demo build/catalog/lint, LC_ALL=C)
 ```
 
 ## Troubleshooting

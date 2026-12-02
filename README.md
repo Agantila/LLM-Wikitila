@@ -2,7 +2,7 @@
 
 **Fast, evidence-backed search + local knowledge graph for any project folder** — no vector store, no cloud, no model in the runtime path.
 
-LLM-Wikitila makes a project folder (second brain, documentation folder, Markdown vault) searchable in seconds and returns **evidence-backed answers instead of mere hits**: file, heading, and the original passage, with authority, supersession, and freshness checks. Beyond Markdown and plain text, **standard Office file types are indexed directly** — Word, Excel, PowerPoint (`.docx`/`.xlsx`/`.pptx`), LibreOffice (`.odt`/`.ods`/`.odp`), CSV/TSV, and RTF with zero extra dependencies, and PDF with the optional `pypdf` package. An optional local knowledge graph (Graphify + a small local model) adds navigation and cross-references — it is never the source of truth for answers.
+LLM-Wikitila makes a project folder (second brain, documentation folder, Markdown vault) searchable in seconds and returns **evidence-backed answers instead of mere hits**: file, heading, and the original passage, with authority, supersession, and freshness checks. Beyond Markdown and plain text, **standard Office file types are indexed directly** — Word, Excel, PowerPoint (`.docx`/`.xlsx`/`.pptx`), LibreOffice (`.odt`/`.ods`/`.odp`), CSV/TSV, and RTF (plus opt-in `.html`/`.htm`) with zero extra dependencies, and PDF with the optional `pypdf` package. On the write side, pure-stdlib gates verify links, verbatim blockquotes, numbers, and register conflicts (`lint`, `verify`, `preflight`, `triage`), while an enforced cloud boundary keeps `local_only` files on disk and masks outbound text before any opt-in `--allow-cloud` call. An optional local knowledge graph (Graphify + a small local model) adds navigation and cross-references — it is never the source of truth for answers.
 
 > Deutsche Version: [README.de.md](README.de.md)
 
@@ -28,16 +28,19 @@ Details and measurement limits: [docs/benefits.en.md](docs/benefits.en.md) · [d
 # 1. Set up inside a project folder (idempotent)
 ./install.sh /path/to/project-folder          # or: python3 wikitila.py --root <folder> init (under Windows: wikitila.cmd)
 
-# 2. Search (~20 ms)
+# 2. Search (~20 ms; use --refresh to run an incremental build first)
 python3 wikitila.py --root /path/to/project-folder search "What is the current price?" -k 5
 
-# 3. Check coverage and freshness
+# 3. Check coverage, freshness, and health
 python3 wikitila.py --root /path/to/project-folder manifest
 python3 wikitila.py --root /path/to/project-folder check      # exit 0 = current, exit 1 = drift
-python3 wikitila.py --root /path/to/project-folder doctor     # health check: index, register, graph, scope
+python3 wikitila.py --root /path/to/project-folder doctor     # health check: index, register, graph, scope, cloud endpoints
 
-# 4. Check the write side (frontmatter convention for new files)
-python3 wikitila.py --root /path/to/project-folder lint --all
+# 4. Verify the write side & human decision queue (pure stdlib)
+python3 wikitila.py --root /path/to/project-folder preflight note.md  # single intake gate: lint + verify + FTS5/register conflicts
+python3 wikitila.py --root /path/to/project-folder verify --all       # verify links, verbatim blockquotes, numbers/dates/versions
+python3 wikitila.py --root /path/to/project-folder triage             # compact human queue: unconfirmed/stale register & findings
+python3 wikitila.py --root /path/to/project-folder lint --all         # frontmatter convention check
 ```
 
 Every answer carries `answer_status` (`belegt` · `widersprüchlich` · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt`), flags such as `kanonisch` / `überholt durch` / `veraltet`, the original passages (`passages`), plus a coverage grade (`term_coverage`/`uncovered`) and a `trace`.
@@ -53,48 +56,51 @@ For AI agents: [docs/agentic-setup.en.md](docs/agentic-setup.en.md) — installa
 
 ```
 LLM-Wikitila/
-├── wikitila.py                # Main tool: init · build · search · coverage · status · manifest · check · lint · doctor · eval · embed
-├── wikitila_extract.py        # Office/PDF text extraction (OOXML, ODF, CSV/TSV, RTF pure stdlib; PDF optional via pypdf)
-├── wikitila_graph.py          # Optional: Graphify extraction (Ollama or OpenAI-compatible, no thinking), migrate-cache, --consolidate
+├── wikitila.py                # Main tool: init · build · search · coverage · status · manifest · check · doctor · eval · lint · verify · triage · preflight · embed
+├── wikitila_extract.py        # Office/HTML/PDF text extraction (OOXML, ODF, CSV/TSV, RTF, opt-in HTML pure stdlib; PDF optional via pypdf)
+├── wikitila_verify.py         # Pure stdlib write-side evidence verification (verify), human decision queue (triage), and intake gate (preflight)
+├── wikitila_graph.py          # Optional: Graphify extraction (Ollama or OpenAI-compatible with cloud guard & audit), stats, verify, --window, migrate-cache, --consolidate
 ├── validate_catalog.py        # Validation against a question catalog (5 levels, targets per vault, split, sweep)
-├── test_wikitila.py           # Unit tests (synthetic corpus, no network/Ollama)
+├── test_wikitila.py           # Unit tests (synthetic corpus, no network/Ollama; loads extract & graph test suites)
 ├── install.sh, wikitila, wikitila.cmd  # installer (shell around `init`) and wrappers; select the interpreter themselves
 ├── pyproject.toml            # Python package (prepared, not published: pip install -e .)
-├── tools/bench.py            # performance measurement on synthetic corpora (release checklist)
-├── requirements-optional.txt  # optional dependencies of the knowledge graph (pinned)
+├── tools/gates.sh             # Runs all six quality gates in one invocation
+├── tools/bench.py            # Performance measurement on synthetic corpora (release checklist)
+├── requirements-optional.txt  # Optional dependencies of the knowledge graph (pinned)
 ├── config.example.toml        # Example configuration (→ wikitila.toml)
 ├── authority_register.example.json  # Template for the authority register
 ├── golden_catalog.example.jsonl     # Template for the question catalog
 ├── AGENTS.md                  # Instructions for AI agents (development, gates, memory, PM)
 ├── CLAUDE.md                  # Pointer to AGENTS.md for Claude Code
 ├── CHANGELOG.md               # Version history
+├── SECURITY.md                # Security model, masking, and cloud privacy boundary
 ├── examples/demo-corpus/      # Synthetic mini folder for the example catalog (CI validation)
 ├── pm/                        # Project management: status, backlog, roadmap, plans, ADRs, memory, sessions
 ├── .github/                   # CI (tests, static check, demo validation), Dependabot (Actions, pip), issue/PR templates
 ├── skills/llm-wikitila/       # Skill for AI agents (with reference)
-├── diagrams/                  # Stack composition diagram (PNG + editable .excalidraw)
+├── diagrams/                  # Architecture overview (HTML, standalone SVG, 2× PNG) + legacy Excalidraw stack diagram
 ├── review/                    # Review meta-prompt (EN + DE) and review reports
-└── docs/                      # Documentation (German + English)
+└── docs/                      # Documentation (English + German)
 ```
 
-## Stack composition
+## Architecture overview
 
-![LLM-Wikitila stack composition](diagrams/stack-komposition.en.png)
+![LLM-Wikitila v0.7.0 architecture — deterministic core, write verification gate, and cloud boundary](diagrams/architecture-overview.png)
 
-Source: [diagrams/stack-komposition.en.excalidraw](diagrams/stack-komposition.en.excalidraw) — editable at [excalidraw.com](https://excalidraw.com) (drag and drop the file); regenerate with `diagrams/generate_diagram.py` (German variant: `stack-komposition.excalidraw`/`.png`). Component description: [docs/architecture.en.md](docs/architecture.en.md).
+Interactive HTML source: [diagrams/architecture-overview.html](diagrams/architecture-overview.html) · Vector export: [diagrams/architecture-overview.svg](diagrams/architecture-overview.svg). Component details: [docs/architecture.en.md](docs/architecture.en.md).
 
 ## Dependencies
 
 | Component | Requirement | Required? |
 |---|---|---|
-| Python | **≥ 3.11** (standard library suffices for search + `.md`/`.txt`/OOXML/ODF/CSV/TSV/RTF) | yes |
+| Python | **≥ 3.11** (standard library suffices for search, write verification `verify`/`triage`/`preflight`, and `.md`/`.txt`/OOXML/ODF/CSV/TSV/RTF/opt-in `.html`) | yes |
 | SQLite with FTS5 | included in Python ≥ 3.11 | yes |
 | `pypdf` (`pip install pypdf`, pinned in `requirements-optional.txt`) | only for `.pdf` text extraction (pure Python, BSD license) | optional |
 | Ollama + `maternion/ling-3.0-tiny:8b` | only for the knowledge graph | optional |
 | Graphify package (`python3 -m pip install -r requirements-optional.txt`, pinned: `graphifyy==0.4.16`, `networkx==3.6.1`) | only for the knowledge graph | optional |
 | `embeddinggemma:latest` (Ollama) + `numpy` | only for optional embeddings | optional |
 
-No Docker, no vector-store service, no cloud. The search index is a single SQLite file inside the target folder (`.wikitila/index.db`).
+No Docker, no vector-store service, no cloud by default. Any remote endpoint requires explicit opt-in (`--allow-cloud` or `[privacy] allow_cloud_endpoints`), enforces output masking before sending, respects `[privacy] local_only` / `cloud: deny`, and logs metadata to `graphify-out/wikitila_cloud_audit.jsonl`. The search index is a single SQLite file inside the target folder (`.wikitila/index.db`, mode `0600`).
 
 ## Documentation
 
