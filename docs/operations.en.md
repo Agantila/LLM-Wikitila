@@ -196,6 +196,7 @@ python3 wikitila.py --root <folder> doctor [--deep] [--fix] [--lint] [--json]
 | `SCOPE_INCLUDE_HIDDEN` | note | `include_hidden` is active; Graphify does not know these folders | know it |
 | `IGNORE_FEHLT` | note | no ignore file in the folder | define exclusions |
 | `CLOUD_ORDNER` | note | folder lies in a cloud drive | exclude `.wikitila/` from synchronisation |
+| `CLOUD_ENDPOINT_KONFIGURIERT` | note | `[embedding]` or `[decision]` points to an external host (ADR-019) | review approval (`allow_cloud_endpoints`) and `[privacy] local_only` |
 | `PFAD_LAENGE` | note | (Windows only) folder path very long | enable long paths |
 | `INDEX_FEHLT` | issue | no index | `build` or `doctor --fix` |
 | `INDEX_LEER` | issue | index without files | `build`; check scope |
@@ -229,6 +230,19 @@ With `--json`, stdout carries **only the JSON object**; warnings and hints still
 | `doctor --json` | `ok`, `python`, `sqlite`, `findings` (per finding `level`, `code`, `message`, `hint`), with `--fix` additionally `fix` |
 | `lint --all --json` | `checked`, `ok`, `notes`, `violations`, `excluded`, `unreadable`, `files` (per file `path`, `errors`, `notes`) |
 | `lint <file> --json` | `path`, `errors`, `notes`; for excluded files additionally `excluded: true` |
+| `verify --all --json` | `checked`, `ok`, `violations`, `notes`, `excluded`, `unreadable`, `counts` (`broken_link`, `quote_not_found`, `number_mismatch`), `files` |
+| `verify <file> --json` | `path`, `violations`, `notes`, `counts`; for excluded files additionally `excluded: true` |
+| `triage --json` | `total`, `by_category`, `items` (`category`, `severity`, `path`, `id`, `detail`, `action`) |
+| `preflight <file> --json` | `path`, `status` (`ok`/`review`/`reject`), `lint`, `verify`, `similar_docs`, `authority_hits`, `potential_conflicts` |
+
+## Evidence verification, human triage and intake gate (ADR-019)
+
+- **`verify [file | --all] [--strict-numbers] [--json]`:** Deterministically checks Markdown documents without a model for (1) broken internal wikilinks and relative Markdown links (ignoring code blocks and external URLs), (2) blockquotes with a local source reference verbatim against the original (including Office/PDF via `wikitila_extract.py`, supporting `...`/`[...]`/`…` ellipses), and (3) numbers, dates and versions in quotes and introducing claim lines (`--strict-numbers` also checks DE/EN number words such as `fünf` vs. `five`/`5`). Exits 1 on violation.
+- **`triage [--with-verify] [--json]`:** Aggregates only genuine open human decisions (expired `stale_after`, unconfirmed register entries `authority_confirmed != true`, frontmatter vs. register conflicts, missing `superseded_by` successors, `unreadable`/`unextractable`, optionally `verify` violations). Exits 1 when items exist, 0 when clean.
+- **`preflight <file> [--strict-numbers] [--json]`:** Single deterministic intake gate before adopting a new or changed file: combines `lint` + `verify` + FTS5 similarity lookup (`similar_docs`) + authority conflict check (`authority_hits`, `potential_conflicts`). Status `"reject"` exits 1, `"review"` and `"ok"` exit 0.
+- **Search freshness (`search --refresh`, `[index] warn_stale_hours`):** `search()` reports outdated `INDEX_FORMAT` and changed index options immediately in `warnings`; optional `[index] warn_stale_hours > 0` warns on old indexes. `search --refresh` runs an incremental `build` before searching (keeping stdout pure JSON with `--json`). Expired `stale_after` on top-1 reliably sets `answer_status` to `belegt_gueltigkeit_unbestaetigt`.
+- **Unified cloud boundary:** Every external endpoint (`wikitila_graph.py`, `[embedding]`, `[decision]`) requires explicit approval (`--allow-cloud` / `[privacy] allow_cloud_endpoints = true`), masks content before sending (`ausgabe_maskierung`), skips `[privacy] local_only` files and frontmatter `cloud: deny` / `privacy: local`, and logs cloud graph transfers without document text to `graphify-out/wikitila_cloud_audit.jsonl`.
+- **Provenance profile & HTML snapshots (opt-in):** Optional flat frontmatter fields (`source_url`, `source_sha256`, `captured_at`, `trust_tier`) support source provenance; locally saved web snapshots (`.html`/`.htm`) can be indexed opt-in via `[corpus] include_ext` using the stdlib `html.parser` extractor.
 
 ## Knowledge graph: backend and run
 

@@ -47,10 +47,11 @@ Arbeite in dieser Reihenfolge und FRAGE bei jedem offenen Punkt nach, bevor du s
    - Die Konvention in den Eintrittsdateien des Ordners verankern
      (AGENTS.md/CLAUDE.md, nur mit Owner-Freigabe): Ohne diesen Verweis sehen
      Agenten die Pflicht nicht, und neue Dateien entstehen schemafrei.
-   - Prüfung einrichten: wikitila.py lint <datei> bei jeder neuen Datei,
-     wikitila.py lint --all als wiederkehrender Soll-Ist-Report
-     (Pflichtfelder, Ausnahmen und Geltungsbeginn in wikitila.toml, [lint];
-     Workflow-Status des Projekts in status_values aufnehmen).
+   - Prüfung einrichten: wikitila.py preflight <datei> (bündelt lint + verify + Konflikt-Vorprüfung)
+     bei jeder neuen Datei, wikitila.py lint --all und verify --all als wiederkehrende Soll-Ist-Reports
+     sowie wikitila.py triage für offene menschliche Entscheidungen (abgelaufene stale_after,
+     unbestätigte Register-Vorschläge, Authority-Konflikte). Pflichtfelder, Ausnahmen und Geltungsbeginn
+     in wikitila.toml ([lint], [verify]); Workflow-Status des Projekts in status_values aufnehmen.
 
 5. INDEX & PRÜFUNG
    - wikitila.py --root <ordner> build

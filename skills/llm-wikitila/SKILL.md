@@ -6,7 +6,7 @@ license: MIT
 
 # LLM-Wikitila: fast, evidence-backed search and local graph
 
-Tools: `wikitila.py` (init/build/search/coverage/status/manifest/check/lint/doctor/eval/embed), `wikitila_extract.py` (stdlib Office extraction: `.docx`/`.xlsx`/`.pptx`/`.odt`/`.ods`/`.odp`/`.csv`/`.tsv`/`.rtf`; optional `.pdf` via `pypdf`), `wikitila_graph.py` (Graphify extraction with `<document>` fencing, Ollama or OpenAI-compatible, `--window` for long documents, `migrate-cache`, `--consolidate`, and model-free `stats`/`verify`), `validate_catalog.py` (validation, split, sweep). Docs: `docs/` (German + English). Agent rules: `AGENTS.md` / `docs/agentic-setup.en.md`.
+Tools: `wikitila.py` (init/build/search/coverage/status/manifest/check/lint/verify/triage/preflight/doctor/eval/embed), `wikitila_extract.py` (stdlib Office extraction: `.docx`/`.xlsx`/`.pptx`/`.odt`/`.ods`/`.odp`/`.csv`/`.tsv`/`.rtf`, opt-in `.html`/`.htm`, optional `.pdf` via `pypdf`), `wikitila_verify.py` (stdlib quote/number/link verification, human triage queue, single-intake preflight gate), `wikitila_graph.py` (Graphify extraction with `<document>` fencing, Ollama or OpenAI-compatible, `--window` for long documents, `migrate-cache`, `--consolidate`, and model-free `stats`/`verify`), `validate_catalog.py` (validation, split, sweep). Docs: `docs/` (German + English). Agent rules: `AGENTS.md` / `docs/agentic-setup.en.md`.
 
 ## When to load
 
@@ -40,7 +40,8 @@ Tools: `wikitila.py` (init/build/search/coverage/status/manifest/check/lint/doct
 - **Thresholds chosen on the measured catalog prove nothing:** the partner’s gate thresholds were picked on the same 74 cases they were measured on (4 of 10 negatives, 0 false abstentions — an upper bound). Split first.
 - **Reasoning models deliver no JSON:** the token budget goes into reasoning. Switch it off (`--extra-json`); observed in a partner installation: empty answers without, 0 errors on 740 documents with `thinking: disabled` (one provider, one run).
 - **A read error is not a deletion:** unreadable files keep their last index state and are reported (`unreadable`, warning in `search`); fix the cause, then `build`.
-- **Cloud backend = data leaves the machine.** Never pass `--allow-cloud` without the owner’s explicit approval; under a cloud backend Graphify’s strict sensitive-file rule applies.
+- **Cloud backend = data leaves the machine (ADR-009, ADR-019).** Never pass `--allow-cloud` or `[privacy] allow_cloud_endpoints = true` without the owner’s explicit approval. Remote calls (`wikitila_graph.py`, `[embedding]`, `[decision]`) mask content via `ausgabe_maskierung`, skip `[privacy] local_only` / frontmatter `cloud: deny` files, and log transfer metadata (never document text) to `graphify-out/wikitila_cloud_audit.jsonl`.
+- **Write-side verification & single-intake gate (ADR-019):** Run `wikitila.py preflight <file>` before adopting a new wiki note (`lint` + `verify` for broken links, verbatim quotes against original sources including Office/PDF, and number/date/version fidelity + FTS5/authority conflict check). Run `wikitila.py triage` for the compact human decision queue (expired `stale_after`, unconfirmed register entries, authority conflicts, unreadable/unextractable sources). Use `search --refresh` when an immediate incremental update before searching is needed.
 - **Graphify skips files with `token`/`secret`/`password`/`credential` in the name.** Where sensitive material must stay findable, replace the check (see `wikitila_graph.py`).
 - **`graph.json` is overwritten on build:** back it up first.
 - **Graphify stores edges undirected:** check both directions on import.

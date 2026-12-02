@@ -196,6 +196,7 @@ python3 wikitila.py --root <ordner> doctor [--deep] [--fix] [--lint] [--json]
 | `SCOPE_INCLUDE_HIDDEN` | Hinweis | `include_hidden` ist aktiv; Graphify kennt diese Ordner nicht | wissen |
 | `IGNORE_FEHLT` | Hinweis | keine Ignore-Datei im Ordner | Ausschlüsse festlegen |
 | `CLOUD_ORDNER` | Hinweis | Ordner liegt in einem Cloud-Laufwerk | `.wikitila/` von der Synchronisation ausschließen |
+| `CLOUD_ENDPOINT_KONFIGURIERT` | Hinweis | `[embedding]` oder `[decision]` zeigt auf einen externen Host (ADR-019) | Freigabe (`allow_cloud_endpoints`) und `[privacy] local_only` prüfen |
 | `PFAD_LAENGE` | Hinweis | (nur Windows) Pfad des Ordners sehr lang | lange Pfade freischalten |
 | `INDEX_FEHLT` | Befund | kein Index | `build` oder `doctor --fix` |
 | `INDEX_LEER` | Befund | Index ohne Datei | `build`; Scope prüfen |
@@ -229,6 +230,19 @@ Mit `--json` steht auf stdout **nur das JSON-Objekt**; Warnungen und Hinweise ge
 | `doctor --json` | `ok`, `python`, `sqlite`, `findings` (je Befund `level`, `code`, `message`, `hint`), bei `--fix` zusätzlich `fix` |
 | `lint --all --json` | `checked`, `ok`, `notes`, `violations`, `excluded`, `unreadable`, `files` (je Datei `path`, `errors`, `notes`) |
 | `lint <datei> --json` | `path`, `errors`, `notes`; bei ausgenommenen Dateien zusätzlich `excluded: true` |
+| `verify --all --json` | `checked`, `ok`, `violations`, `notes`, `excluded`, `unreadable`, `counts` (`broken_link`, `quote_not_found`, `number_mismatch`), `files` |
+| `verify <datei> --json` | `path`, `violations`, `notes`, `counts`; bei ausgenommenen Dateien zusätzlich `excluded: true` |
+| `triage --json` | `total`, `by_category`, `items` (`category`, `severity`, `path`, `id`, `detail`, `action`) |
+| `preflight <datei> --json` | `path`, `status` (`ok`/`review`/`reject`), `lint`, `verify`, `similar_docs`, `authority_hits`, `potential_conflicts` |
+
+## Belegprüfung, Menschen-Triage und Aufnahme-Gate (ADR-019)
+
+- **`verify [datei | --all] [--strict-numbers] [--json]`:** Prüft Markdown-Dokumente deterministisch ohne Modell auf (1) tote interne Wikilinks und relative Markdown-Links (Codeblöcke und externe URLs ignoriert), (2) Blockzitate mit lokalem Quellenverweis zeichenweise gegen das Original (inkl. Office/PDF über `wikitila_extract.py`, Auslassungszeichen `...`/`[...]`/`…` unterstützt) und (3) Zahlen, Daten und Versionen in Zitat und Begleitsatz (`--strict-numbers` prüft zusätzlich DE/EN-Zahlwörter wie `fünf` vs. `five`/`5`). Exit 1 bei Verstoß.
+- **`triage [--with-verify] [--json]`:** Bündelt ausschließlich echte offene Entscheidungen für den Menschen (abgelaufene `stale_after`, unbestätigte Register-Vorschläge `authority_confirmed != true`, Frontmatter↔Register-Konflikte, fehlende `superseded_by`-Nachfolger, `unreadable`/`unextractable`, optional `verify`-Verstöße). Exit 1 bei offenen Fällen, Exit 0 wenn leer.
+- **`preflight <datei> [--strict-numbers] [--json]`:** Einheitlicher Prüfeingang vor Übernahme einer neuen oder geänderten Datei: vereint `lint` + `verify` + deterministische FTS5-Ähnlichkeitssuche (`similar_docs`) + Register-Konfliktprüfung (`authority_hits`, `potential_conflicts`). Status `"reject"` endet mit Exit 1, `"review"` und `"ok"` mit Exit 0.
+- **Such-Freshness (`search --refresh`, `[index] warn_stale_hours`):** `search()` meldet veraltetes `INDEX_FORMAT` und geänderte Index-Optionen sofort in `warnings`; optional warnt `[index] warn_stale_hours > 0` bei altem Index. `search --refresh` baut vor der Suche inkrementell nach (hält stdout bei `--json` rein). Abgelaufenes `stale_after` auf Top-1 setzt `answer_status` verbindlich auf `belegt_gueltigkeit_unbestaetigt`.
+- **Durchgängige Cloud-Grenze:** Alle externen Endpunkte (`wikitila_graph.py`, `[embedding]`, `[decision]`) verlangen ausdrückliche Freigabe (`--allow-cloud` / `[privacy] allow_cloud_endpoints = true`), maskieren Inhalte vor dem Versand (`ausgabe_maskierung`), überspringen `[privacy] local_only`-Dateien und Frontmatter `cloud: deny` / `privacy: local`, und protokollieren Cloud-Graph-Übertragungen ohne Dokumenttext in `graphify-out/wikitila_cloud_audit.jsonl`.
+- **Provenienz-Profil & HTML-Snapshots (Opt-in):** Für archivierte Quellen stehen optionale flache Frontmatter-Felder (`source_url`, `source_sha256`, `captured_at`, `trust_tier`) bereit; lokal gespeicherte Web-Snapshots (`.html`/`.htm`) lassen sich über `[corpus] include_ext` als Opt-in per Stdlib-Extraktor (`html.parser`) indexieren.
 
 ## Wissensgraph: Backend und Lauf
 

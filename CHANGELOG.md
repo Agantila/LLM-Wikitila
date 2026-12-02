@@ -4,6 +4,20 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [Unreleased]
 
+Architektur-Audit & Produktionshärtung gegen das hybride Second-Brain-/AIOS-Referenzmodell (Plan `pm/plans/2026-12-02-second-brain-architektur-audit.md`, ADR-019, B-077 bis B-081, B-084).
+
+### Korrigiert
+- **Freshness-Vertrag bei `stale_after` geschlossen (ADR-019, B-077):** Ein bestätigter Register-Eintrag (`authority_confirmed: true`) mit abgelaufenem `stale_after` setzt `answer_status` auf Top-1 nun verbindlich auf `belegt_gueltigkeit_unbestaetigt` (`trace.gate` nennt `stale_after`), wie in `docs/operations.*.md` zugesichert.
+- **Kein stiller Drift in `search()` (ADR-019, B-077):** `search()` meldet veraltetes `INDEX_FORMAT`, geänderte Index-Optionen (`optionen_geaendert`) und optionales Index-Alter (`[index] warn_stale_hours`) direkt in `warnings`.
+- **Durchgängige Cloud-Grenze & Inhaltsmaskierung vor Versand (ADR-019, B-078):** Alle externen Endpunkte (`wikitila_graph.py`, `[embedding]`, `[decision]`) prüfen auf `localhost` und verlangen ausdrückliche Freigabe (`--allow-cloud` / `[privacy] allow_cloud_endpoints = true`); vor jedem Cloud-Versand läuft der Inhalt zwingend durch `ausgabe_maskierung(cfg)`; Dateien unter `[privacy] local_only` oder mit Frontmatter `cloud: deny`/`privacy: local` bleiben lokal suchbar, verlassen aber nie den Rechner; Cloud-Graph-Läufe schreiben ein dokumenttextfreies Transfer-Protokoll nach `graphify-out/wikitila_cloud_audit.jsonl`; `doctor` meldet externe Endpunkte mit `CLOUD_ENDPOINT_KONFIGURIERT`.
+
+### Hinzugefügt
+- **`wikitila.py search --refresh` (B-077):** Führt vor der Suche deterministisch den inkrementellen `build` aus (stdout bleibt bei `--json` reines JSON).
+- **`wikitila.py verify [datei | --all] [--strict-numbers] [--json]` (`wikitila_verify.py`, ADR-019, B-079):** Modellfreie Stdlib-Belegprüfung für interne Wikilinks/Markdown-Links, zeichenweise Zitate gegen Originale (inkl. Office/PDF über `wikitila_extract.py`, Auslassungszeichen `...`/`[...]`/`…`) sowie Zahlen-, Datums- und Versions-Treue (`--strict-numbers` prüft zusätzlich DE/EN-Zahlwörter); Exit 1 bei Verstoß, neuer Konfigurationsblock `[verify]`.
+- **`wikitila.py triage [--with-verify] [--json]` (ADR-019, B-080):** Gebündelte Menschen-Triage-Queue ausschließlich für echte offene Entscheidungen (`stale_authority`, `unconfirmed_authority`, `authority_conflict`, `source_health`, optional `evidence_violations`); Exit 1 bei offenen Fällen; dokumentiertes Provenienz-Profil (`source_url`, `source_sha256`, `captured_at`, `trust_tier`).
+- **`wikitila.py preflight <datei> [--strict-numbers] [--json]` (ADR-019, B-081):** Einheitliches Aufnahme-Gate (`lint` + `verify` + FTS5-Ähnlichkeitssuche + Register-Wert-Konfliktprüfung); `"reject"` Exit 1, `"review"`/`"ok"` Exit 0.
+- **Stdlib-HTML-Snapshot-Extraktor (`.html`/`.htm`, Opt-in, ADR-019, B-081):** `wikitila_extract.py` extrahiert über `html.parser` Titel, Meta-Description, Überschriften (`h1`–`h3`), Absätze und Tabellen (ohne `<script>`/`<style>`/`<nav>`/`<footer>`, Tiefenschutz `MAX_HTML_DEPTH`); aktivierbar über `[corpus] include_ext`.
+
 ## [0.7.0] — 2026-12-02
 
 Fix-Release für die offenen Punkte aus Backlog und Projektgedächtnis (Plan 2026-12-01-offene-punkte-0.7.0, ADR-014 bis ADR-017).

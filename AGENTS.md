@@ -46,6 +46,7 @@ Begründung: [ADR-001](pm/adr/ADR-001-verbindliche-designentscheidungen.md) und 
 - Register-Alias ist ein Wort-Treffer über `id`, `scope` und `aliases`; `note` und Teilstrings wirken nie ([ADR-014](pm/adr/ADR-014-register-alias-wort-treffer.md)).
 - Der Index merkt sich die Verarbeitungsoptionen (`VERARBEITUNGSOPTIONEN`, `meta.processing`); ein Wechsel erzwingt den Vollneubau und ist signalisiert (`options_changed`, `INDEX_OPTIONEN`) bis er geschah ([ADR-015](pm/adr/ADR-015-index-verarbeitungs-fingerabdruck.md)).
 - Kontaktdaten maskiert nur `mask_contacts` (Opt-in, Vorgabe aus); `mask_secrets` bleibt Vorgabe an ([ADR-016](pm/adr/ADR-016-mask-contacts-opt-in.md)).
+- Schreibseitige Belegprüfung (`verify`), Menschen-Triage (`triage`), Aufnahme-Gate (`preflight`), Freshness-Vertrag (`stale_after` → `belegt_gueltigkeit_unbestaetigt`, Format-/Options-Warnung in `search`, `search --refresh`) und durchgängige Cloud-Grenze (einheitliche `localhost`-Sperre, Pflicht-Maskierung vor Cloud-Versand, `local_only`/`cloud: deny`, `wikitila_cloud_audit.jsonl`) gelten verbindlich ([ADR-019](pm/adr/ADR-019-belegpruefung-freshness-und-cloud-grenze.md)).
 
 ## 4. Gates (vor jedem Commit)
 
@@ -106,8 +107,9 @@ type: decision | learning | pitfall | reference
 
 | Datei | Zweck |
 |---|---|
-| `wikitila.py` | init · build · search · coverage · status · manifest · check · doctor · eval · lint · embed |
-| `wikitila_extract.py` | Stdlib-Textextraktion für Office (OOXML, ODF, CSV/TSV, RTF), optionales `.pdf` (`pypdf`), Sicherheitsgrenzen |
+| `wikitila.py` | init · build · search · coverage · status · manifest · check · doctor · eval · lint · verify · triage · preflight · embed |
+| `wikitila_extract.py` | Stdlib-Textextraktion für Office (OOXML, ODF, CSV/TSV, RTF), optionales `.html`/`.htm` (Opt-in), optionales `.pdf` (`pypdf`), Sicherheitsgrenzen |
+| `wikitila_verify.py` | Stdlib-Belegprüfung (`verify`: Links, Zitate, Zahlen), Menschen-Triage (`triage`) und Aufnahme-Gate (`preflight`) |
 | `wikitila_graph.py` | optionale Graphify-Extraktion (Ollama oder OpenAI-kompatibel, `<document>`-Fencing), Graph-Aufbau (`--consolidate`), `migrate-cache` |
 | `validate_catalog.py` | Messung auf fünf Ebenen, Ziele je Vault, `--explain`, `--sweep-gate`, `--split` |
 | `test_wikitila.py` | Unit-Tests auf synthetischem Korpus (eine Gate-Datei) |

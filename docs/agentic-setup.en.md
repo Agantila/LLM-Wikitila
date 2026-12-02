@@ -47,10 +47,11 @@ Work in this order and ASK about every open point before writing:
    - Anchor the convention in the folder’s entry files
      (AGENTS.md/CLAUDE.md, only with the owner’s approval): without this reference
      agents never see the duty, and new files are created without a schema.
-   - Set up checks: wikitila.py lint <file> for every new file,
-     wikitila.py lint --all as a recurring target/actual report
-     (mandatory fields, exceptions and start date in wikitila.toml, [lint];
-     add the project’s workflow states to status_values).
+   - Set up checks: wikitila.py preflight <file> (combines lint + verify + conflict pre-check)
+     for every new file, wikitila.py lint --all and verify --all as recurring target/actual reports,
+     and wikitila.py triage for open human decisions (expired stale_after, unconfirmed register
+     proposals, authority conflicts). Mandatory fields, exceptions and start date in wikitila.toml
+     ([lint], [verify]); add the project’s workflow states to status_values.
 
 5. INDEX & CHECKS
    - wikitila.py --root <folder> build

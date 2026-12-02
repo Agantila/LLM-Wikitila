@@ -11,15 +11,15 @@ LLM-Wikitila ist ein **lokaler, evidenzorientierter Hybrid**: deterministische V
 | Baustein | Rolle | Technik |
 |---|---|---|
 | **Suchkern** | Volltext-Ranking | SQLite FTS5 / BM25, Wortstamm-Präfix, Unicode-/Bindestrich-Normalisierung, Gewichte Titel 6 · Überschrift 3 · Text 1; Zuordnung Abschnitt → Datei in der indexierten Tabelle `chunks` (ADR-002); beim Chunking entfällt nichts — Zu kurzes wandert in den Nachbar-Abschnitt (ADR-015) |
-| **Office-Extraktion** | direkte Textextraktion (ADR-013) | `wikitila_extract.py`: `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf` nur Standardbibliothek; `.pdf` optional über `pypdf`; Rohbyte-Hashing |
+| **Office-Extraktion** | direkte Textextraktion (ADR-013, ADR-019) | `wikitila_extract.py`: `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf` (plus Opt-in `.html`/`.htm`) nur Standardbibliothek; `.pdf` optional über `pypdf`; Rohbyte-Hashing |
 | **Dateiname** | Identifier auffindbar (ADR-Nummern u. ä.) | Dateinamen-Stamm wird mitindexiert + kleiner Booster |
 | **Link-Graph** | deterministische Verknüpfungen | Dateinamen (inkl. Office), Wikilinks, Markdown-Links, ADR-Nummern — inkrementell ohne LLM (B-011) |
 | **Entitätsgraph** | kleiner Ranking-Booster | Graphify-Entitäten (Dokument → Entität), Gewicht 0,05 |
 | **Authority-Register** | kanonische Quelle, Ablösung, Gültigkeit | `authority_register.json` (Owner-geführt) |
-| **Antwort-Tor** | vier Antwortstatus + Abstention-Signale | modellfrei, deterministisch |
+| **Antwort-Tor** | vier Antwortstatus + Abstention-Signale | modellfrei, deterministisch (inkl. abgelaufenes `stale_after` → `belegt_gueltigkeit_unbestaetigt`, ADR-019) |
 | **Source-Manifest** | Coverage-Report | `manifest` → `.wikitila/source_manifest.json` |
 | **Index-/Quellstand-Abgleich** | Drift erkennen | `check` (neu/geändert/entfernt, nicht lesbar; Exit 1 bei Drift) |
-| **Schreibseite** | Frontmatter-Konvention neuer Dateien | `lint` (Pflichtfelder aus `[lint]` in wikitila.toml, zweistufig Verstoß/Hinweis, gleiche Lesesicht wie der Index) |
+| **Schreibseite & Belegprüfung** | Frontmatter, Zitate, Links, Aufnahme-Gate | `lint` (Frontmatter), `verify` (Links, wörtliche Zitate, Zahlen/Daten/Versionen gegen Originale inkl. Office/PDF), `preflight` (Aufnahme-Vorprüfung inkl. FTS5-/Register-Konflikte), `triage` (offene menschliche Entscheidungen) — rein Standardbibliothek (`wikitila_verify.py`, ADR-019) |
 | **Einrichtung** | Ziel-Ordner idempotent einrichten | `init`: Config, leeres Register, `.gitignore`-Einträge (`.wikitila/`, `graphify-out/`), Build, Abgleich, Status |
 | **Gesundheitsprüfung** | Index, Register, Graph und Scope in einem Lauf | `doctor` mit stabilen Codes, `--deep`, `--fix`, `--lint` |
 | **Wissensgraph** (optional) | Navigation, Querbezüge, Lint-Kandidaten | Graphify + kleines lokales Modell, ohne Thinking |

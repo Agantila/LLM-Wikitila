@@ -11,15 +11,15 @@ LLM-Wikitila is a **local, evidence-oriented hybrid**: deterministic full-text s
 | Component | Role | Technique |
 |---|---|---|
 | **Search core** | Full-text ranking | SQLite FTS5 / BM25, stem-prefix, Unicode/hyphen normalisation, weights title 6 · heading 3 · body 1; section → file mapping in the indexed `chunks` table (ADR-002); nothing is dropped when chunking — text too short to stand alone moves into the neighbouring section (ADR-015) |
-| **Office extraction** | direct text extraction (ADR-013) | `wikitila_extract.py`: `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf` pure standard library; `.pdf` optional via `pypdf`; raw-byte hashing |
+| **Office extraction** | direct text extraction (ADR-013, ADR-019) | `wikitila_extract.py`: `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf` (plus opt-in `.html`/`.htm`) pure standard library; `.pdf` optional via `pypdf`; raw-byte hashing |
 | **Filename** | Makes identifiers findable (ADR numbers etc.) | Filename stem is indexed + small boost |
 | **Link graph** | Deterministic links | Filenames (including Office), wikilinks, Markdown links, ADR numbers — incremental, no LLM (B-011) |
 | **Entity graph** | Small ranking boost | Graphify entities (document → entity), weight 0.05 |
 | **Authority register** | Canonical source, supersession, validity | `authority_register.json` (owner-curated) |
-| **Answer gate** | Four answer statuses + abstention signals | model-free, deterministic |
+| **Answer gate** | Four answer statuses + abstention signals | model-free, deterministic (including expired `stale_after` → `belegt_gueltigkeit_unbestaetigt`, ADR-019) |
 | **Source manifest** | Coverage report | `manifest` → `.wikitila/source_manifest.json` |
 | **Index/source consistency** | Detect drift | `check` (new/changed/removed, unreadable; exit 1 on drift) |
-| **Write side** | Frontmatter convention for new files | `lint` (required fields from `[lint]` in wikitila.toml, two tiers violation/note, same reading view as the index) |
+| **Write side & evidence verification** | Frontmatter, quotes, links, intake gate | `lint` (frontmatter), `verify` (links, verbatim quotes, numbers/dates/versions against originals incl. Office/PDF), `preflight` (intake gate incl. FTS5/register conflict check), `triage` (human decision queue) — pure stdlib (`wikitila_verify.py`, ADR-019) |
 | **Setup** | set up a target folder idempotently | `init`: config, empty register, `.gitignore` entries (`.wikitila/`, `graphify-out/`), build, check, status |
 | **Health check** | index, register, graph and scope in one pass | `doctor` with stable codes, `--deep`, `--fix`, `--lint` |
 | **Knowledge graph** (optional) | Navigation, cross-references, lint candidates | Graphify + small local model, no thinking |
