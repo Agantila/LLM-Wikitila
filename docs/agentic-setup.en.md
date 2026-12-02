@@ -47,10 +47,11 @@ Work in this order and ASK about every open point before writing:
    - Anchor the convention in the folder’s entry files
      (AGENTS.md/CLAUDE.md, only with the owner’s approval): without this reference
      agents never see the duty, and new files are created without a schema.
-   - Set up checks: wikitila.py lint <file> for every new file,
-     wikitila.py lint --all as a recurring target/actual report
-     (mandatory fields, exceptions and start date in wikitila.toml, [lint];
-     add the project’s workflow states to status_values).
+   - Set up checks: wikitila.py preflight <file> (combines lint + verify + conflict pre-check)
+     for every new file, wikitila.py lint --all and verify --all as recurring target/actual reports,
+     and wikitila.py triage for open human decisions (expired stale_after, unconfirmed register
+     proposals, authority conflicts). Mandatory fields, exceptions and start date in wikitila.toml
+     ([lint], [verify]); add the project’s workflow states to status_values.
 
 5. INDEX & CHECKS
    - wikitila.py --root <folder> build
@@ -205,7 +206,7 @@ Answer fields: `results` (file, `heading`, `passages` = original passages, `scor
 
 - Create a question catalog (JSONL, schema: `docs/validation.en.md`), split it with `--split` into calibration and holdout, and measure with `python3 validate_catalog.py --root . --catalog <calibration> --explain` (file recall, passage presence, coverage/negatives, answer status; missed cases by class).
 - Targets belong to the vault: the first measurement is the baseline, `--gate --min-r10 X --min-mrr Y` checks it. Choose thresholds for the answer gate with `--sweep-gate` on the calibration part only and confirm them on the holdout.
-- Reference values (historical): R@10 1.00 · MRR 0.785 · passages 45% · abstention signal 8/8 · 18/18 tests at measurement time. The current test state is in the CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) and in `pm/STATUS.md`. MRR is below the 0.80 target (backlog B-010).
+- Fixed measurement values do not belong in documentation or instructions: they age with every run. The current state of the tool chain is in the CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)), that of the owner catalog in `pm/STATUS.md`; the lessons from the measurements in `docs/validation.en.md`. MRR stayed below the self-set target in the owner measurement (backlog B-010).
 - File recall is **not** proof of answer quality.
 
 ## 6. Knowledge graph (optional)
@@ -225,14 +226,16 @@ python3 wikitila_graph.py run --backend openai --url https://api.provider.exampl
     --extra-json '{"thinking": {"type": "disabled"}}' --allow-cloud
 ```
 
-`--allow-cloud` confirms that the head of every document leaves the machine; without the switch the call exits 2. `--dry-run` shows the plan (backend, documents, estimated duration) without a call. Reasoning models: switch reasoning off via `--extra-json`. Proof afterwards: `status` shows entity assignments > 0 and no graph note.
+`--allow-cloud` confirms that the head of every document leaves the machine; without the switch the call exits 2. `--dry-run` shows the plan (backend, documents, calls without and with `--window`, estimated duration) without a call. Reasoning models: switch reasoning off via `--extra-json` (table per provider in [Operations](operations.en.md#knowledge-graph-backend-and-run); the fields are provider-specific, check with `--limit 1` first). Proof afterwards: `status` shows entity assignments > 0 and no graph note; `wikitila_graph.py stats` names the graph figures; `wikitila_graph.py verify` says whether the graph’s entities occur in the documents. Long documents (reports, minutes) lose their rear part without `--window` — the switch is opt-in and has to be checked on your own stock.
 
 ## 7. Pitfalls
 
 - No vector store for corpora up to several tens of thousands of sections (embeddings measurably unnecessary).
 - Decision models are **not** rankers/answer gates (measured worse) — at most maintenance-lint candidates.
 - Never write negative-test keywords ("Pinterest", "Snapchat" …) into indexed docs — afterwards they are "present" in the corpus and lexical abstention can no longer detect them.
-- The index contains full text → `.wikitila/` stays in `.gitignore`.
+- The index contains full text → `.wikitila/` stays in `.gitignore`. The same for `graphify-out/` (graph cache, raw answers with document text) — `init` adds both; run `init` once on an existing folder.
+- Do not record stock and measurement figures (files, nodes, edges, catalog values) as fixed values in the target folder’s `AGENTS.md`/`CLAUDE.md` or in session notes: they age with every run. Instructions point to the live retrieval (`status`, `graphify-out/GRAPH_REPORT.md`).
+- A changed index option (`max_chunk_chars`, `min_chunk_chars`, `max_extracted_chars`, `frontmatter_fields`) takes effect only with the next `build`, which then rebuilds in full; `check`, `status` and `doctor` report the change until then (`options_changed`, `INDEX_OPTIONEN`).
 - Since 0.5.0 `check` exits 1 on drift (before: 0 and text only) — adjust scripts that expect 0.
 - Hidden folders are not in the index since 0.5.0. A generator folder like `.wikitila-parts/` drops out of the index as „removed“ on the first `build`: create it visibly or add it to `[corpus] include_hidden`.
 - Office files (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf`) are indexed directly; `.pdf` only with `pip install pypdf`. Without pypdf, PDFs stay reported as „unextractable“ without disturbing the build; `check` shows no drift for them until the file changes or pypdf is installed.
@@ -255,6 +258,8 @@ LLM-Wikitila — search and write duty in this folder
   lines, description in quotes (an unquoted colon breaks YAML); recommended status, type, tags.
   After writing: wikitila.py --root . lint <file>.
 - A document is superseded: set superseded_by in the frontmatter to its successor.
+- Stock and graph figures (files, nodes, edges, communities) do not belong in this file —
+  they age with every run. Live: wikitila.py --root . status and graphify-out/GRAPH_REPORT.md.
 - Never: write negative-test keywords into indexed docs; write auto-generated answers back as
-  new knowledge without review; commit .wikitila/.
+  new knowledge without review; commit .wikitila/ or graphify-out/.
 ```

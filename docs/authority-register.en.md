@@ -6,8 +6,8 @@ The register answers **"which file is authoritative for this topic"** and **"is 
 
 | Field | Meaning | Required |
 |---|---|---|
-| `id` | stable key | yes |
-| `scope` | Topic/term covered by the entry (also used as a search alias) | yes |
+| `id` | stable key; its words act as search aliases (ADR-014) | yes |
+| `scope` | Topic/term covered by the entry; its words act as search aliases (ADR-014) | yes |
 | `canonical` | authoritative file (path relative to the target folder) | yes |
 | `authority` | `canonical` · `working` · `reference` | yes |
 | `owner` | human responsible | yes |
@@ -18,7 +18,8 @@ The register answers **"which file is authoritative for this topic"** and **"is 
 | `status` | frontmatter `status` of the canonical file | informational |
 | `authority_confirmed` | `true` = owner confirmed; `false` = proposal | yes |
 | `value` | substrings of the canonical value (to find the answer-bearing passage); compact values like "549/899/1.199" are split into atoms | recommended on supersession |
-| `note` | evidence, value, rationale | recommended |
+| `aliases` | list of words or word groups that lift the canonical file when the question contains them (ADR-014): a word matches on its own, a word group only when complete | recommended |
+| `note` | evidence, value, rationale — does **not** act as a search alias (ADR-014) | recommended |
 
 ## Example
 
@@ -36,15 +37,34 @@ The register answers **"which file is authoritative for this topic"** and **"is 
   "status": "accepted",
   "authority_confirmed": true,
   "value": ["549"],
+  "aliases": ["prices", "terms", "price list"],
   "note": "Currently 549 EUR; old version superseded."
 }
 ```
 
-**Effect:** Queries that hit `prices_old.md` are redirected to `prices_current.md` ("überholt durch"), the successor gets `kanonisch` and the passage containing `549`. When a query matches a register topic (via `scope`), the canonical file is surfaced — this resolves terminology mismatches ("search architecture" vs. a file named "search layer").
+**Effect:** Queries that hit `prices_old.md` are redirected to `prices_current.md` ("überholt durch"), the successor gets `kanonisch` and the passage containing `549`. When a query matches a register topic, the canonical file is surfaced — this resolves terminology mismatches ("search architecture" vs. a file named "search layer").
+
+## Search aliases: word matches (ADR-014)
+
+The canonical file is lifted when the question contains a **whole word** from `id`, `scope` or `aliases` of the entry — normalised like the search (lower case; hyphens and underscores separate words: `product-prices` yields `product` and `prices`). A word group in `aliases` ("Bai Jamjuree font") matches only when **all** its words occur in the question. The levers are `kanonisch (Thema im Register)` in `why` and `Register-Thema: <file> (Alias: <words>)` in `trace.authority`.
+
+**What no longer takes effect since 0.7.0:** `note` (evidence and reasoning, not a search surface) and substrings — `proj` no longer matches "project", `cost` no longer matches "cost breakdown". Before, a word found only in `note`, or a hit inside a part of another word, lifted the canonical file **without any text hit**, and `nicht_belegt` turned into `belegt`. `doctor` reports with `REGISTER_NOTE_OHNE_WIRKUNG` which words from `note` used to take effect; if one should, it belongs in `aliases`.
+
+Configuration in `wikitila.toml`:
+
+```toml
+[authority]
+alias_fields = ["id", "scope", "aliases"]  # register fields with alias effect; note only explicitly
+alias_match = "wort"                       # "teilstring" = behaviour before 0.7.0, for comparison runs and as a way back
+```
+
+**Moving from 0.6.0:** Ranking and answer status can change — questions that were `belegt` only through `note` or a substring are now correctly `nicht_belegt`. Measure on your own catalog before releasing (`validate_catalog.py`), with and without `alias_match = "teilstring"`: the difference is exactly the cases that used to count as evidenced without a text hit. `aliases` is new: maintain entries where a topic is searched with other words than those in `scope`.
+
+**Confirmed entries lift more (`confirmed_boost`).** An entry with `authority_confirmed: true` lifts the canonical file to the level of the RRF top when the topic matches; unconfirmed ones (proposals) stay at the ordering floor value. The value (0.0175) is **not calibrated on a catalog**: check on your own catalog with `--explain` whether confirmed topics land on rank 1 before treating it as given.
 
 ## Validation on load
 
-The register is validated on load. Unreadable JSON, a missing `entries` list, entries without `canonical`, a `stale_after` not in `YYYY-MM-DD`, or a `supersedes` that is not a list produce a `Hinweis` in `search` (field `warnings`) and `status`. Invalid entries or fields are skipped; search continues. A silently ignored register no longer exists.
+The register is validated on load. Unreadable JSON, a missing `entries` list, entries without `canonical`, a `stale_after` not in `YYYY-MM-DD`, a `supersedes` that is not a list, or an `aliases` that is neither text nor a list of texts produce a `Hinweis` in `search` (field `warnings`) and `status`. Invalid entries or fields are skipped; search continues. A silently ignored register no longer exists.
 
 ## Agent rules
 

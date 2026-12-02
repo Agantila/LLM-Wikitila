@@ -82,6 +82,7 @@ Die drei High-Befunde vom 2026-11-30 (Regression im Graph-Erstlauf, wirkungslose
 - **Messdisziplin:** Wurden Schwellen und Ziele am selben Katalog gewählt, an dem sie gemessen wurden? Kalibrierung und Holdout trennen (`validate_catalog.py --split`), Ziele je Vault.
 - **Datenschutz optionaler Netzwerkpfade:** Welche Pfade senden Inhalte (Embedding, Decision, Graph-Backend)? Sind sie in der Vorgabe aus und mit ausdrücklicher Sperre versehen?
 - **Doku-Code-Drift:** Trägt die Doku feste Zahlen oder Verhaltensaussagen ohne Test? Jede Verhaltensaussage braucht einen Test oder eine Quelle, die mit dem Code altert.
+- **Inventur-Zahlen in Instruktionen:** Stehen Bestands- oder Messzahlen (Dateien, Knoten, Kanten, „n/n Tests“, Katalogwerte) als feste Werte in `AGENTS.md`/`CLAUDE.md` des Ziel-Ordners oder in seiner Doku? Sie altern bei jedem Lauf (B-062: Eintrittsblock einer Partnerinstallation). Dort gehört der Live-Abruf hin (`status`, `graphify-out/GRAPH_REPORT.md`), nicht die Zahl.
 
 
 ## 5. Ausgabeformat (verbindlich)

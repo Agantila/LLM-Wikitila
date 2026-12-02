@@ -439,6 +439,38 @@ class TestExtract(unittest.TestCase):
         self.assertEqual(len(sha), 40)
         self.assertEqual(EX.hash_file(p, max_bytes=5), (None, "zu_gross"))
 
+    def test_html_snapshot_headings_tabellen_und_sicherheit(self):
+        """ADR-019 (E5): Stdlib-HTML-Extraktor erhält Titel, Beschreibung, Überschriften und Tabellen,
+        entfernt script/style/nav/footer und begrenzt Verschachtelungstiefe."""
+        p = self.root / "artikel.html"
+        p.write_text(
+            '<!doctype html><html><head><title>Agenten &amp; Werkzeuge</title>'
+            '<meta name="description" content="Architektur-Snapshot.">'
+            '<style>body{color:red}</style><script>var secret = "NOPE";</script></head>'
+            '<body><nav><a href="/">Menü</a></nav><main>'
+            '<h1>Agenten-Architektur</h1><p>Deterministischer Code zuerst.</p>'
+            '<h2>Preise</h2>'
+            '<table><caption>Pakete</caption><tr><th>Paket</th><th>Preis</th></tr>'
+            '<tr><td>Starter</td><td>549 EUR</td></tr></table>'
+            '</main><footer>Impressum</footer></body></html>',
+            encoding="utf-8",
+        )
+        doc, why = EX.extract_file(p)
+        self.assertIsNone(why)
+        self.assertEqual(doc.title, "Agenten & Werkzeuge")
+        self.assertEqual(doc.description, "Architektur-Snapshot.")
+        self.assertIn("# Agenten-Architektur", doc.body)
+        self.assertIn("Deterministischer Code zuerst.", doc.body)
+        self.assertIn("## Preise", doc.body)
+        self.assertIn("Paket: Starter | Preis: 549 EUR", doc.body)
+        for raus in ("NOPE", "color:red", "Menü", "Impressum"):
+            self.assertNotIn(raus, doc.body)
+
+        # Verschachtelungstiefe überschritten → beschaedigt
+        deep = self.root / "tief.htm"
+        deep.write_text("<div>" * (EX.MAX_HTML_DEPTH + 10) + "x" + "</div>" * (EX.MAX_HTML_DEPTH + 10), encoding="utf-8")
+        self.assertEqual(EX.extract_file(deep), (None, "beschaedigt"))
+
 
 if __name__ == "__main__":
     unittest.main()

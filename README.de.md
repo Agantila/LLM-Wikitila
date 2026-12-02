@@ -18,6 +18,8 @@ LLM-Wikitila macht einen Projekt-Ordner (Second Brain, Dokumentations-Ordner, Ma
 | Kein Vector Store nötig | SQLite FTS5/BM25 reicht; Embedding ist messbar überflüssig |
 | Kein Modell im Laufzeitpfad | Decision-Modelle verschlechterten Ranking und Antwort-Tor gemessen |
 
+*Gemessen am 2026-11-15 mit LLM-Wikitila 0.1.0–0.2.0 am privaten 50-Fragen-Katalog des Owners; aus dem Repo nicht nachmessbar. Die Werte altern mit jeder Änderung an Korpus, Katalog und Code — der aktuelle Stand der Werkzeugkette steht in der [CI](https://github.com/Agantila/LLM-Wikitila/actions), der eines Vaults kommt aus seinem eigenen Katalog ([docs/validation.de.md](docs/validation.de.md)).*
+
 Details und Messgrenzen: [docs/benefits.de.md](docs/benefits.de.md) · [docs/validation.de.md](docs/validation.de.md)
 
 ## Schnellstart

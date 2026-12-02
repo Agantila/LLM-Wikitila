@@ -12,7 +12,7 @@ Acceptance runs on a **self-authored question catalog** (JSONL), measured with `
 | Field | Meaning |
 |---|---|
 | `q` | the question |
-| `type` | `stichwort` · `paraphrase` · `aktueller-stand` |
+| `type` | kind of question: `stichwort` · `paraphrase` · `aktueller-stand` · `frontmatter` (the answer is reachable only through `status`/`description`). A missing or empty field is allowed; any other value is a warning with the line number (`unbekannte_typen` in `--json`) — the case is measured but mislabelled |
 | `kind` | `positiv` · `authority` · `coverage` · `negativ` |
 | `expect` | expected answer files (paths relative to the folder) |
 | `passage` | exact substrings that must appear in the returned passage |
@@ -59,7 +59,7 @@ python3 validate_catalog.py --root . --catalog golden_catalog.jsonl --gate --min
 - `--min-r10 X` (default 1.00): file recall@k must reach X.
 - `--min-mrr X` (default: no check): MRR must reach X.
 - The way: the first measurement is the vault’s baseline. Record the targets (in the catalog folder or the vault’s documentation) and measure every change against the baseline, not against one fixed number for all vaults.
-- `--json` returns all values as one object (with `--gate` also `gate` with `bestanden` and `verletzt`), for trends and automation.
+- `--json` returns all values as one object (with `--gate` also `gate` with `bestanden` and `verletzt`; plus `unbekannte_typen`, the list of cases with an unknown `type`), for trends and automation.
 
 ## Splitting the catalog: calibration and holdout
 
@@ -99,24 +99,22 @@ python3 validate_catalog.py --root . --catalog golden_catalog.kalibrierung.jsonl
 
 The sweep makes the same decision as the rule in the search path; a test holds both equal. Defaults become only cells without false abstention, and only after confirmation on the holdout. Until then the default stays off, and agents read `unmatched_terms` and `term_coverage`.
 
-## Reference measurements (AGANTILA vault, 50-question catalog)
+## Reference measurement and reproducibility
 
-| Level | Value |
-|---|---|
-| File recall | R@10 **1.00**, MRR 0.785, p95 ~35 ms |
-| Passage presence (top-1, full passages) | 45% |
-| Abstention signal on negative cases | 8/8 |
-| Unit tests | 18/18 at measurement time; the current state is in the CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) and in `pm/STATUS.md` |
+Fixed measurement values of a private vault (recall, MRR, latency, passage share, test count at the time) do not belong in this document: they hold only for the corpus, the catalog and the code of the moment and age with every run. The current state of the **tool chain** is in the CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml), demo corpus), the state of the **owner catalog** in `pm/STATUS.md`. What remains are the lessons from the measurements:
 
-**Target check:** These values come from a time when the targets were the same for all vaults. Since 0.5.0 targets belong to the vault (see above): the first measurement is the baseline, `--min-r10` and `--min-mrr` check it. Back then R@10 met the target ≥ 0.95. MRR 0.785 is **below** the target 0.80 — open backlog item (`pm/BACKLOG.md`, B-010).
-
-**Reproducibility:** The reference values come from the private vault and cannot be re-measured from the repo. The tool chain itself can be checked with the demo corpus (also runs in CI):
+- **Targets belong to the vault.** The first measurement is the baseline; `--min-r10` and `--min-mrr` check it. A gate of "every case must hit" was unusable on a large vault.
+- **Recall is not answer quality.** A high file hit rate went along with a low passage presence — that is why `validate_catalog.py` measures both separately.
+- **MRR stayed below the self-set target.** It is the most sensitive value for ranking changes and the open item B-010 in the backlog (`pm/BACKLOG.md`); `--explain` says per case which lever helps.
+- **Reference values from a private vault cannot be re-measured from the repo.** The tool chain itself can be checked with the demo corpus (also runs in CI):
 
 ```bash
 python3 wikitila.py --root examples/demo-corpus build
 python3 validate_catalog.py --root examples/demo-corpus --catalog golden_catalog.example.jsonl --gate
 python3 wikitila.py --root examples/demo-corpus lint --all      # demo corpus meets the write contract
 ```
+
+The example catalog contains every kind of question and one negative case that still yields `belegt` with the default configuration (ADR-005: the gate stays signal-based). The keywords of the negative cases do not occur in the demo corpus — a test holds that.
 
 ## Measurement limits (honest)
 

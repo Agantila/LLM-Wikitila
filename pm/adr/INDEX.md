@@ -15,3 +15,8 @@
 | [ADR-011](ADR-011-ein-scope-versteckte-eintraege.md) | Ein Scope für Index und Graph: versteckte Einträge standardmäßig aus | angenommen (2026-12-01) | 2026-11-30 |
 | [ADR-012](ADR-012-unlesbares-bleibt-im-index.md) | Unlesbare Dateien bleiben im Index und werden gemeldet | angenommen (2026-12-01) | 2026-12-01 |
 | [ADR-013](ADR-013-office-dateitypen-im-scope.md) | Office-Standard-Dateitypen direkt im Such- und Graph-Scope | angenommen (2026-12-01) | 2026-12-01 |
+| [ADR-014](ADR-014-register-alias-wort-treffer.md) | Register-Alias trifft nur bei Wort-Treffer in `id`, `scope` und `aliases` | angenommen (2026-12-02) | 2026-12-01 |
+| [ADR-015](ADR-015-index-verarbeitungs-fingerabdruck.md) | Der Index merkt sich die Verarbeitungsoptionen und baut neu, wenn sie sich ändern | angenommen (2026-12-02) | 2026-12-01 |
+| [ADR-016](ADR-016-mask-contacts-opt-in.md) | Kontaktdaten maskieren nur auf ausdrückliches Opt-in (`mask_contacts`) | angenommen (2026-12-02) | 2026-12-01 |
+| [ADR-017](ADR-017-frontmatter-felder-opt-in.md) | Weitere Frontmatter-Felder werden nur auf Opt-in durchsuchbar (`frontmatter_fields`) | vorgeschlagen — als Messinstrument in 0.7.0 enthalten; Annahme oder Ablehnung als Vorgabe erst nach der Owner-Messung (E5) | 2026-12-01 |
+| [ADR-019](ADR-019-belegpruefung-freshness-und-cloud-grenze.md) | Schreibseitige Belegprüfung (`verify`), Menschen-Triage (`triage`), Aufnahme-Gate (`preflight`), Freshness-Vertrag und durchgängige Cloud-Grenze | angenommen (2026-12-02, E1–E8) | 2026-12-02 |

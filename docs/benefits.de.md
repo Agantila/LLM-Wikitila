@@ -1,6 +1,6 @@
 # Belegte Vorteile (Deutsch)
 
-Gegenüberstellung von LLM-Wikitila mit einem **reinen Graph-Rack (GraphRAG)** und einer **reinen Link-Suche** — jeder Vorteil mit Messwert aus dem AGANTILA-Vault (50-Fragen-Katalog, Stand 2026-11-14).
+Gegenüberstellung von LLM-Wikitila mit einem **reinen Graph-Rack (GraphRAG)** und einer **reinen Link-Suche** — jeder Vorteil mit Messwert aus dem AGANTILA-Vault (50-Fragen-Katalog, Stand 2026-11-14, LLM-Wikitila 0.1.0; aus dem Repo nicht nachmessbar, siehe [Validierung](validation.de.md)).
 
 ## Vergleichsbasis
 

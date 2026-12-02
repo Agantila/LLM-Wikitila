@@ -82,6 +82,7 @@ The three high findings of 2026-11-30 (regression in the first graph run, ineffe
 - **Measurement discipline:** Were thresholds and targets chosen on the same catalog they were measured on? Separate calibration and holdout (`validate_catalog.py --split`), targets per vault.
 - **Privacy of optional network paths:** Which paths send content (embedding, decision, graph backend)? Are they off by default and guarded by an explicit switch?
 - **Documentation-code drift:** Does the documentation carry fixed numbers or behavioural claims without a test? Every behavioural claim needs a test or a source that ages with the code.
+- **Inventory figures in instructions:** Do stock or measurement figures (files, nodes, edges, “n/n tests”, catalog values) sit as fixed values in the target folder’s `AGENTS.md`/`CLAUDE.md` or in its documentation? They age with every run (B-062: entry block of a partner installation). The live retrieval belongs there (`status`, `graphify-out/GRAPH_REPORT.md`), not the number.
 
 
 ## 5. Output format (binding)

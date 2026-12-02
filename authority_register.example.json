@@ -16,6 +16,7 @@
       "status": "accepted",
       "authority_confirmed": true,
       "value": ["549"],
+      "aliases": ["Preise", "Preisliste", "Konditionen"],
       "note": "Beispiel: aktueller Preis 549 EUR; alte Fassung abgelöst."
     },
     {
@@ -31,6 +32,7 @@
       "status": null,
       "authority_confirmed": true,
       "value": ["#00DBDA"],
+      "aliases": ["Marke", "Akzentfarbe"],
       "note": "Beispiel: Akzentfarbe #00DBDA, Schrift Bai Jamjuree."
     }
   ]

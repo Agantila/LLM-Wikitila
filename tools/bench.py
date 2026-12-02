@@ -2,7 +2,9 @@
 """Perf-Messung auf synthetischen Korpora — zur Release-Checkliste, nicht Teil der CI.
 
 Misst je Korpusgröße (Wanduhr über den CLI-Aufruf): Erstbuild, inkrementeller Build ohne Änderung,
-`check` und Suche p50/p95 (20 Fragen aus je drei Wörtern des Wortschatzes, `ms` aus `search --json`).
+`check` und Suche p50/p95 (20 Fragen aus je drei Wörtern des Wortschatzes, `ms` aus `search --json`),
+dazu dieselbe Latenz für den häufigsten Begriff des Korpus („Teil“, in jedem Abschnitt jeder
+Markdown-Datei): der Worst Case für die BM25-Suche (B-012), reproduzierbar statt einmal gemessen.
 
 Korpus wie im Memory `synthetische-lastkorpora`: N Dateien in 50 Ordnern, je 5 Abschnitte mit 60
 Zufallswörtern aus 4.000 Wörtern plus ein Wikilink. Deterministisch per Seed. Die Werte zeigen
@@ -21,6 +23,7 @@ sys.path.insert(0, str(HERE.parent))
 import wikitila as W   # pct() und __version__: dieselbe Perzentil-Definition wie bei den Messwerkzeugen
 
 ORDNER, WOERTER, FRAGEN = 50, 4000, 20
+HAEUFIG = "Teil"   # Überschrift jedes Abschnitts jeder Markdown-Datei: trifft 100 % (Mischkorpus: alle .md)
 
 
 def wortschatz(rng: random.Random) -> list[str]:
@@ -125,20 +128,25 @@ def messung(out: Path | None, n: int, keep: bool, mixed: bool = False) -> dict:
                "check": sekunden(root, "check")}
         rng = random.Random(1)
         ws = wortschatz(random.Random(20261115))
-        lat = []
-        for _ in range(FRAGEN):
-            r = cli(root, "search", " ".join(rng.choice(ws) for _ in range(3)), "--json")
-            if r.returncode != 0:
-                print(f"FEHLER: `search` endete mit Exit {r.returncode}: {r.stderr[:200]}", file=sys.stderr)
-                sys.exit(2)
-            lat.append(json.loads(r.stdout)["ms"])
+        lat = [suche(root, " ".join(rng.choice(ws) for _ in range(3))) for _ in range(FRAGEN)]
         erg["p50"], erg["p95"] = W.pct(lat, 0.5), W.pct(lat, 0.95)
+        lat = [suche(root, HAEUFIG) for _ in range(FRAGEN)]
+        erg["p50_haeufig"], erg["p95_haeufig"] = W.pct(lat, 0.5), W.pct(lat, 0.95)
         return erg
     finally:
         if keep:
             print(f"Korpus bleibt unter {basis}", file=sys.stderr)
         else:
             shutil.rmtree(basis, ignore_errors=True)
+
+
+def suche(root: Path, frage: str) -> float:
+    """`ms` aus `search --json`; ein scheiternder Aufruf beendet die Messung."""
+    r = cli(root, "search", frage, "--json")
+    if r.returncode != 0:
+        print(f"FEHLER: `search {frage}` endete mit Exit {r.returncode}: {r.stderr[:200]}", file=sys.stderr)
+        sys.exit(2)
+    return json.loads(r.stdout)["ms"]
 
 
 def main() -> None:
@@ -158,12 +166,12 @@ def main() -> None:
         ap.error(f"--out ist kein vorhandener Ordner: {a.out}")
     art = "Mischkorpus (Markdown + Office)" if a.mixed else "Markdown"
     print(f"Python {platform.python_version()} · {platform.system()} {platform.release()} · LLM-Wikitila {W.__version__} · {art}\n")
-    print("| Dateien | Erstbuild | inkrementell | check | Suche p50 | Suche p95 |")
-    print("|---:|---:|---:|---:|---:|---:|")
+    print("| Dateien | Erstbuild | inkrementell | check | Suche p50 | Suche p95 | häufigster Begriff p50 | häufigster Begriff p95 |")
+    print("|---:|---:|---:|---:|---:|---:|---:|---:|")
     for n in groessen:
         e = messung(Path(a.out) if a.out else None, n, a.keep, mixed=a.mixed)
-        print(f"| {n} | {e['erst']:.1f} s | {e['inkr']:.1f} s | {e['check']:.1f} s | {e['p50']:.0f} ms | {e['p95']:.0f} ms |",
-              flush=True)
+        print(f"| {n} | {e['erst']:.1f} s | {e['inkr']:.1f} s | {e['check']:.1f} s | {e['p50']:.0f} ms | {e['p95']:.0f} ms | "
+              f"{e['p50_haeufig']:.0f} ms | {e['p95_haeufig']:.0f} ms |", flush=True)
 
 
 if __name__ == "__main__":

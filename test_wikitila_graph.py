@@ -167,6 +167,15 @@ class TestGraph(unittest.TestCase):
                     self.assertIsNone(G.main())  # kein SystemExit
                     self.assertEqual((G.ROOT, Path(os.getcwd())), (other, other))
         self.assertIn("Hinweis: kein Cache unter graphify-out/cache", out.getvalue())
+        # stats und verify (Standardbibliothek, Exit 0): ohne graph.json und ohne Cache, in beiden Stellungen.
+        # Die leere graph.json des BUILD-Stubs von oben ist für stats kein Graph (Exit 2), deshalb weg.
+        (other / "graphify-out" / "graph.json").unlink(missing_ok=True)
+        for cmd in (["stats", "--json"], ["verify", "--json"]):
+            for argv in (["w", "--root", str(other), *cmd], ["w", *cmd, "--root", str(other)]):
+                with self.subTest(argv=" ".join(argv[1:])), stubs(self.root, detection(), {}, chat_ok()), \
+                        contextlib.redirect_stdout(out), mock.patch.object(sys, "argv", argv):
+                    self.assertIsNone(G.main())
+                    self.assertEqual((G.ROOT, Path(os.getcwd())), (other, other))
 
     # ---------- Aufgabe 1: Erster Graph-Lauf ----------
 
@@ -447,6 +456,180 @@ class TestGraph(unittest.TestCase):
                          json.dumps({"0": "Eins / Prüfteam / Beta"}, ensure_ascii=False).encode("utf-8"))
         self.assertEqual((outdir / "graph.json").read_text(encoding="utf-8"), "{}\n")
 
+    # ---------- stats und verify (ohne Graphify-Import) ----------
+
+    def test_stats_liest_graph_json(self):
+        """stats: ohne graph.json Exit 0 (Text + JSON), mit graph.json genaue Zählung und Fallback auf
+        .graphify_labels.json, ohne Graphify-Import; kaputte graph.json endet mit Exit 2."""
+        out, err = io.StringIO(), io.StringIO()
+        with stubs(self.root, detection(), {}), mock.patch.dict(sys.modules, {"graphify": None}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            # 1. Ohne graph.json (Text)
+            with mock.patch.object(sys, "argv", ["wikitila_graph.py", "--root", str(self.root), "stats"]):
+                self.assertIsNone(G.main())
+            self.assertEqual(out.getvalue().strip(), "Kein graph.json — noch kein `wikitila_graph.py build`.")
+            # 2. Ohne graph.json (--json)
+            out.truncate(0); out.seek(0)
+            with mock.patch.object(sys, "argv", ["wikitila_graph.py", "stats", "--json", "--root", str(self.root)]):
+                self.assertIsNone(G.main())
+            leer = json.loads(out.getvalue())
+            self.assertEqual(leer, {"present": False, "nodes": 0, "links": 0, "communities": 0,
+                                    "documents": 0, "entities": 0, "by_file_type": {}, "by_relation": {}})
+
+            # 3. Mit graph.json (community gesetzt)
+            gdir = self.root / "graphify-out"
+            gdir.mkdir(parents=True)
+            gdata = {
+                "directed": False, "multigraph": False, "graph": {}, "hyperedges": [],
+                "nodes": [
+                    {"id": "doc_1", "label": "Eins", "file_type": "document", "source_file": "a.md", "community": 0},
+                    {"id": "doc_2", "label": "Zwei", "file_type": "document", "source_file": "b.md", "community": 1},
+                    {"id": "ent_a", "label": "Alpha", "file_type": "rationale", "entity_type": "process", "community": 0},
+                    {"id": "ent_b", "label": "Alt", "file_type": "concept", "community": 1},
+                ],
+                "links": [
+                    {"source": "doc_1", "target": "ent_a", "relation": "references"},
+                    {"source": "doc_2", "target": "ent_b", "relation": "references"},
+                    {"source": "ent_a", "target": "ent_b", "relation": "related_to"},
+                ],
+            }
+            (gdir / "graph.json").write_text(json.dumps(gdata, ensure_ascii=False), encoding="utf-8")
+            out.truncate(0); out.seek(0)
+            with mock.patch.object(sys, "argv", ["wikitila_graph.py", "--root", str(self.root), "stats"]):
+                self.assertIsNone(G.main())
+            self.assertEqual(out.getvalue().strip(), "Graph: 4 Knoten, 3 Kanten, 2 Communities (2 Dokumente, 2 Entitäten)")
+            out.truncate(0); out.seek(0)
+            with mock.patch.object(sys, "argv", ["wikitila_graph.py", "--root", str(self.root), "stats", "--json"]):
+                self.assertIsNone(G.main())
+            st = json.loads(out.getvalue())
+            self.assertEqual(set(st), {"present", "nodes", "links", "communities", "documents", "entities",
+                                       "by_file_type", "by_relation"})
+            self.assertEqual(st, {"present": True, "nodes": 4, "links": 3, "communities": 2, "documents": 2,
+                                  "entities": 2, "by_file_type": {"concept": 1, "document": 2, "rationale": 1},
+                                  "by_relation": {"references": 2, "related_to": 1}})
+
+            # 4. Fallback auf .graphify_labels.json wenn kein Knoten community trägt
+            gdata_nc = dict(gdata, nodes=[{k: v for k, v in n.items() if k != "community"} for n in gdata["nodes"]])
+            (gdir / "graph.json").write_text(json.dumps(gdata_nc, ensure_ascii=False), encoding="utf-8")
+            (gdir / ".graphify_labels.json").write_text(json.dumps({"0": "A", "1": "B", "2": "C"}), encoding="utf-8")
+            out.truncate(0); out.seek(0)
+            G.cmd_stats(NS(json=True))
+            self.assertEqual(json.loads(out.getvalue())["communities"], 3)
+
+            # 5. Ungültige/unlesbare graph.json → Exit 2
+            for kaputt in ("{kaputt", json.dumps(["kein_objekt"]), json.dumps({"nodes": "keine_liste"})):
+                (gdir / "graph.json").write_text(kaputt, encoding="utf-8")
+                err.truncate(0); err.seek(0)
+                with self.assertRaises(SystemExit) as cm:
+                    G.cmd_stats(NS(json=False))
+                self.assertEqual(cm.exception.code, 2)
+                self.assertIn("FEHLER:", err.getvalue())
+
+    def test_verify_klassifiziert_supported_unsupported_absent(self):
+        """verify: prüft Cache-Entitäten und -Relationen ohne Modell und ohne Graphify-Import;
+        unterscheidet supported, unsupported (>300 Zeichen) und absent, meldet unlesbare Dateien, immer Exit 0."""
+        from test_wikitila_extract import make_docx
+        out = io.StringIO()
+        with stubs(self.root, detection(), {}), mock.patch.dict(sys.modules, {"graphify": None}), \
+                contextlib.redirect_stdout(out):
+            # 1. Ohne Cache → Hinweis / leeres JSON, Exit 0
+            with mock.patch.object(sys, "argv", ["wikitila_graph.py", "--root", str(self.root), "verify"]):
+                self.assertIsNone(G.main())
+            self.assertEqual(out.getvalue().strip(), "Kein Cache — noch kein `wikitila_graph.py run`.")
+            out.truncate(0); out.seek(0)
+            with mock.patch.object(sys, "argv", ["wikitila_graph.py", "--root", str(self.root), "verify", "--json"]):
+                self.assertIsNone(G.main())
+            self.assertEqual(json.loads(out.getvalue()), {
+                "dokumente": 0, "unlesbar": 0,
+                "entitaeten": {"supported": 0, "absent": 0},
+                "relationen": {"supported": 0, "unsupported": 0, "absent": 0},
+                "absent_beispiele": [],
+            })
+
+            # 2. Korpus mit Markdown (nah, fern, Wortgrenze, fehlend), Office (.docx) und fehlender Datei
+            fern_text = ("---\ntitle: Test\n---\n# Bericht\n\n"
+                         "Der Alpha\u2013Prozess wird vom Team Betrieb gesteuert. Das Alphabet zählt hier nicht.\n\n"
+                         + ("Füllsatz ohne Bezug zur Zielentität. " * 15)
+                         + "\n\nGanz am Ende erscheint noch der Prüfplan 2026.\n")
+            make(self.root, {"10_Projekt/Bericht.md": fern_text})
+            make_docx(
+                self.root / "20_Office/Notiz.docx",
+                title="Notiz",
+                paragraphs=[(None, "Das Team Betrieb nutzt Wikitila im Alltag.")],
+            )
+            cdir = self.root / "graphify-out/cache"
+            cdir.mkdir(parents=True)
+            cache_md = {
+                "nodes": [
+                    {"id": "doc_1", "label": "Bericht", "file_type": "document", "source_file": "10_Projekt/Bericht.md"},
+                    {"id": "ent_alpha", "label": "Alpha-Prozess", "file_type": "rationale", "entity_type": "process"},
+                    {"id": "ent_team", "label": "Team Betrieb", "file_type": "rationale", "entity_type": "org"},
+                    {"id": "ent_plan", "label": "Prüfplan 2026", "file_type": "rationale", "entity_type": "concept"},
+                    {"id": "ent_teil", "label": "Alpha", "file_type": "rationale", "entity_type": "concept"},  # in Alpha-Prozess → supported
+                    {"id": "ent_wort", "label": "Alphas", "file_type": "rationale", "entity_type": "concept"},  # Wortgrenze: absent
+                    {"id": "ent_geist", "label": "Phantom-Modul", "file_type": "rationale", "entity_type": "tool"},  # absent
+                ],
+                "edges": [
+                    {"source": "doc_1", "target": "ent_alpha", "relation": "references"},
+                    {"source": "ent_alpha", "target": "ent_team", "relation": "related_to"},   # nah (<=300) → supported
+                    {"source": "ent_alpha", "target": "ent_plan", "relation": "related_to"},   # fern (>300) → unsupported
+                    {"source": "ent_alpha", "target": "ent_geist", "relation": "related_to"},  # fehlend → absent
+                ],
+            }
+            cache_docx = {
+                "nodes": [
+                    {"id": "doc_2", "label": "Notiz", "file_type": "document", "source_file": "20_Office/Notiz.docx"},
+                    {"id": "ent_team", "label": "Team Betrieb", "file_type": "rationale", "entity_type": "org"},
+                    {"id": "ent_geist", "label": "Phantom-Modul", "file_type": "rationale", "entity_type": "tool"},  # 2. Mal absent
+                ],
+                "edges": [
+                    {"source": "doc_2", "target": "ent_team", "relation": "references"},
+                ],
+            }
+            cache_missing = {
+                "nodes": [{"id": "doc_3", "label": "Weg", "file_type": "document", "source_file": "99_Weg/Fehlt.md"}],
+                "edges": [],
+            }
+            # Graphify legt AST-Code-Caches und stat-index.json im selben Ordner ab — kein unlesbares Dokument
+            cache_ast = {
+                "nodes": [{"id": "fn_1", "label": "main()", "file_type": "code", "source_file": "app.py"}],
+                "edges": [],
+                "raw_calls": [],
+            }
+            (cdir / "01.json").write_text(json.dumps(cache_md, ensure_ascii=False), encoding="utf-8")
+            (cdir / "02.json").write_text(json.dumps(cache_docx, ensure_ascii=False), encoding="utf-8")
+            (cdir / "03.json").write_text(json.dumps(cache_missing, ensure_ascii=False), encoding="utf-8")
+            (cdir / "04_ast.json").write_text(json.dumps(cache_ast, ensure_ascii=False), encoding="utf-8")
+            (cdir / "stat-index.json").write_text(json.dumps({"app.py": {"mtime": 1, "size": 10}}), encoding="utf-8")
+
+            # JSON-Ausgabe prüfen
+            out.truncate(0); out.seek(0)
+            with mock.patch.object(sys, "argv", ["wikitila_graph.py", "--root", str(self.root), "verify", "--json"]):
+                self.assertIsNone(G.main())
+            res = json.loads(out.getvalue())
+            self.assertEqual(set(res), {"dokumente", "unlesbar", "entitaeten", "relationen", "absent_beispiele"})
+            self.assertEqual(res["dokumente"], 2)
+            self.assertEqual(res["unlesbar"], 1)
+            self.assertEqual(res["entitaeten"], {"supported": 5, "absent": 3})
+            self.assertEqual(res["relationen"], {"supported": 1, "unsupported": 1, "absent": 1})
+            self.assertEqual(res["absent_beispiele"], [
+                {"name": "Phantom-Modul", "datei": "10_Projekt/Bericht.md", "anzahl": 2},
+                {"name": "Alphas", "datei": "10_Projekt/Bericht.md", "anzahl": 1},
+            ])
+
+            # Textausgabe mit --verbose prüfen
+            out.truncate(0); out.seek(0)
+            with mock.patch.object(sys, "argv", ["wikitila_graph.py", "--root", str(self.root), "verify", "--verbose"]):
+                self.assertIsNone(G.main())
+            txt = out.getvalue()
+            self.assertIn("Verifikation: 2 Dokumente, 1 unlesbar — Entitäten: 5 supported, 3 absent — "
+                          "Relationen: 1 supported, 1 unsupported, 1 absent", txt)
+            self.assertIn("Phantom-Modul (2x", txt)
+            self.assertIn("10_Projekt/Bericht.md:", txt)
+            self.assertIn("Relation [supported]: Alpha-Prozess -> Team Betrieb", txt)
+            self.assertIn("Relation [unsupported]: Alpha-Prozess -> Prüfplan 2026", txt)
+            self.assertIn("Relation [absent]: Alpha-Prozess -> Phantom-Modul", txt)
+
 
 class TestGraphBackend(unittest.TestCase):
     """ADR-009: wählbares Backend für die Extraktion. Ollama bleibt Vorgabe; ein Host außerhalb von
@@ -664,8 +847,9 @@ class TestGraphBackend(unittest.TestCase):
         with stubs(self.root, detection([a, b]), {}, fake), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(G.cmd_run(NS(model="m", workers=1, limit=0)), (1, 1))
         z = json.loads((self.root / "graphify-out" / "wikitila_run_summary.json").read_text(encoding="utf-8"))
-        self.assertEqual((z["backend"], z["cloud"], z["modell"], z["dokumente"], z["ok"], z["fehlgeschlagen"]), ("ollama", False, "m", 2, 1, 1))
-        self.assertEqual(z["fehler"], [{"path": "20_Betrieb/Beta.md", "art": "kein_json", "meldung": "leer"}])
+        self.assertEqual((z["backend"], z["cloud"], z["modell"], z["dokumente"], z["ok"], z["fehlgeschlagen"], z["roh_gesichert"]),
+                         ("ollama", False, "m", 2, 1, 1, 1))
+        self.assertEqual(z["fehler"], [{"path": "20_Betrieb/Beta.md", "art": "kein_json", "meldung": "leer", "roh_gesichert": True}])
         self.assertGreaterEqual(z["docs_pro_s"], 0)
 
     def test_cloud_nutzt_graphifys_strenge_regel(self):
@@ -739,6 +923,282 @@ class TestGraphBackend(unittest.TestCase):
         self.assertIn("ent_api_org", ids)
         # Doppelte Kante (doc_1 -> ent_api_int) dedupliziert
         self.assertEqual(len([e for e in new_edges if e["source"] == "doc_1" and e["target"] == "ent_api_int"]), 1)
+
+    def test_cloud_maskierung_local_only_und_audit_log(self):
+        """ADR-019 (AP 2 / SB-3): Bei einem Cloud-Backend (--allow-cloud) werden Secrets/Kontakte vor dem
+        Versand maskiert, Dateien unter [privacy] local_only oder mit Frontmatter cloud: deny übersprungen,
+        und Metadaten ohne Dokumentinhalt in graphify-out/wikitila_cloud_audit.jsonl protokolliert."""
+        (self.root / "wikitila.toml").write_text(
+            '[privacy]\nmask_secrets = true\nmask_contacts = true\nlocal_only = ["privat/**"]\n',
+            encoding="utf-8",
+        )
+        ok_doc = self.root / "10_Projekt/Oeffentlich.md"
+        lo_glob = self.root / "privat/Geheim.md"
+        lo_fm = self.root / "10_Projekt/Lokal.md"
+        make(self.root, {
+            "10_Projekt/Oeffentlich.md": (
+                "---\ntitle: Dienstzugang\n---\n# Dienstzugang\n\n"
+                "Verbindung mit Schlüssel sk-LiveSecretToken1234567890 und Kontakt alice@example.com für das Team.\n"
+            ),
+            "privat/Geheim.md": "---\ntitle: Privat\n---\n# Privat\n\nStreng vertrauliche Notiz über interne Gehälter und Verträge.\n",
+            "10_Projekt/Lokal.md": "---\ntitle: Lokal\ncloud: deny\n---\n# Lokal\n\nDarf diesen Rechner niemals verlassen, egal was kommt.\n",
+        })
+        sent_payloads: list[str] = []
+
+        def fake_chat(model, user, timeout=240, **_):
+            sent_payloads.append(user)
+            return json.loads(json.dumps(RES)), {}
+
+        store = {}
+        args = NS(backend="openai", url="https://api.example.invalid/v1", model="m", workers=1,
+                  limit=0, allow_cloud=True)
+        with stubs(self.root, detection([ok_doc, lo_glob, lo_fm]), store, fake_chat), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(G.cmd_run(args), (1, 0))
+        # Nur die eine freigegebene Datei wurde gesendet — und zwar maskiert!
+        self.assertEqual(len(sent_payloads), 1)
+        self.assertNotIn("sk-LiveSecretToken1234567890", sent_payloads[0])
+        self.assertNotIn("alice@example.com", sent_payloads[0])
+        self.assertIn("[maskiert]", sent_payloads[0])
+        # Summary meldet local_only_uebersprungen = 2 und maskierung_aktiv = True
+        summary = json.loads((self.root / "graphify-out/wikitila_run_summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["local_only_uebersprungen"], 2)
+        self.assertTrue(summary["maskierung_aktiv"])
+        # Audit-Log enthält Metadaten, aber keinen Dokumentinhalt und kein Secret
+        audit_path = self.root / "graphify-out/wikitila_cloud_audit.jsonl"
+        self.assertTrue(audit_path.is_file())
+        audit_raw = audit_path.read_text(encoding="utf-8")
+        self.assertNotIn("sk-LiveSecretToken", audit_raw)
+        self.assertNotIn("Dienstzugang", audit_raw)
+        row = json.loads(audit_raw.splitlines()[0])
+        self.assertEqual((row["host"], row["path"], row["fenster"], row["mask_secrets"], row["mask_contacts"]),
+                         ("api.example.invalid", "10_Projekt/Oeffentlich.md", 1, True, True))
+        self.assertGreater(row["zeichen"], 0)
+
+    # ---------- Roh-Sicherung, Reasoning-Diagnose, OpenAI-Payload ----------
+
+    def test_fehlgeschlagene_antwort_wird_roh_gesichert(self):
+        """Leere Antwort bei completion_tokens > 0 (plus Reasoning): Diagnosemeldung, genau eine Zeile in
+        wikitila_fehlgeschlagen.jsonl mit allen Feldern, FERTIG-Zeile nennt die Datei, Zusammenfassung hat
+        roh_gesichert; Obergrenze MAX_ROH_TEXT kappt nur text_anfang, verliert aber keine Zeile."""
+        a = self.root / "10_Projekt/Alpha.md"
+        make(self.root, {"10_Projekt/Alpha.md": DOC_A})
+        reasoning_text = "Ich denke sehr lange über dieses Dokument nach..."
+
+        def fake_reasoning_urlopen(req, timeout=240):
+            class Antwort:
+                def __enter__(s):
+                    return s
+
+                def __exit__(s, *args):
+                    return False
+
+                def read(s):
+                    return json.dumps({
+                        "choices": [{"message": {"content": "", "reasoning_content": reasoning_text}}],
+                        "usage": {"prompt_tokens": 120, "completion_tokens": 500},
+                    }).encode()
+            return Antwort()
+
+        out = io.StringIO()
+        with stubs(self.root, detection([a]), {}, G.chat), \
+                mock.patch.object(G.urllib.request, "urlopen", fake_reasoning_urlopen), \
+                contextlib.redirect_stdout(out):
+            done, fail = G.cmd_run(NS(model="m", backend="openai", url="http://localhost:8000/v1", workers=1, limit=0))
+        self.assertEqual((done, fail), (0, 1))
+        # FERTIG-Zeile nennt Diagnose und Rohantwort-Datei
+        txt = out.getvalue()
+        self.assertIn("500 completion_tokens", txt)
+        self.assertIn(f"{len(reasoning_text)} Zeichen Reasoning", txt)
+        self.assertIn(", Rohantworten in graphify-out/wikitila_fehlgeschlagen.jsonl", txt)
+        # Roh-Sicherungsdatei: genau eine Zeile (erst nach endgültigem Scheitern, nicht nach Versuch 1)
+        roh_path = self.root / "graphify-out/wikitila_fehlgeschlagen.jsonl"
+        lines = roh_path.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 1)
+        row = json.loads(lines[0])
+        self.assertEqual(set(row), {"path", "versuch", "modell", "art", "zaehl", "reasoning_zeichen", "text_anfang", "zeit"})
+        self.assertEqual(row["path"], "10_Projekt/Alpha.md")
+        self.assertEqual(row["versuch"], 2)
+        self.assertEqual(row["modell"], "m")
+        self.assertEqual(row["art"], "kein_json")
+        self.assertEqual(row["zaehl"], {"prompt_eval_count": 120, "eval_count": 500})
+        self.assertEqual(row["reasoning_zeichen"], len(reasoning_text))
+        self.assertEqual(row["text_anfang"], "")
+        self.assertTrue(row["zeit"])
+        # Zusammenfassungsdatei enthält roh_gesichert
+        z = json.loads((self.root / "graphify-out/wikitila_run_summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(z["roh_gesichert"], 1)
+        self.assertTrue(z["fehler"][0]["roh_gesichert"])
+
+        # Reasoning-Erkennung für alle Varianten (OpenAI reasoning dict + Ollama thinking)
+        b_oai = G.Backend(NS(model="m", backend="openai", url="http://localhost:8000/v1"))
+        self.assertEqual(b_oai.reasoning_anteil({"choices": [{"message": {"reasoning": {"text": "abcde"}}}]}), 5)
+        self.assertEqual(b_oai.reasoning_anteil({"choices": [{"message": {"reasoning": {"content": "xyz"}}}]}), 3)
+        b_oll = G.Backend(NS(model="m"))
+        self.assertEqual(b_oll.reasoning_anteil({"message": {"thinking": "denktext"}}), 8)
+
+        # Text-Obergrenze MAX_ROH_TEXT: danach Zeilen mit leerem text_anfang statt Verlust
+        roh_path.unlink()
+        docs = [self.root / f"d{i}.md" for i in range(3)]
+        make(self.root, {f"d{i}.md": DOC_A for i in range(3)})
+
+        def fake_text_fail(model, user, timeout=240, **_):
+            raise G.KeinJson("kein json", text="A" * 2500, zaehl={"prompt_eval_count": 5, "eval_count": 7}, reasoning_zeichen=0)
+
+        with stubs(self.root, detection(docs), {}, fake_text_fail), \
+                mock.patch.object(G, "MAX_ROH_TEXT", 2), \
+                contextlib.redirect_stdout(io.StringIO()):
+            done, fail, fehler = G._run_pool(NS(model="m", workers=1, limit=0), docs, io.StringIO(), time.monotonic(), b_oll)
+        self.assertEqual((done, fail), (0, 3))
+        rows = [json.loads(ln) for ln in roh_path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual([len(r["text_anfang"]) for r in rows], [2000, 2000, 0])
+
+    def test_openai_payload_ohne_extra_json_ohne_reasoning_schalter(self):
+        """Der OpenAI-Payload ohne --extra-json enthält keinen der anbieterspezifischen Reasoning-Schalter."""
+        b = G.Backend(NS(model="anbieter-modell", backend="openai", url="https://api.anbieter.de/v1", allow_cloud=True))
+        _, raw_body, _ = b.anfrage(G.SYSTEM, "Titel: A\n\nText")
+        payload = json.loads(raw_body.decode("utf-8"))
+        for verboten in ("thinking", "reasoning", "reasoning_effort", "enable_thinking"):
+            self.assertNotIn(verboten, payload)
+
+    # ---------- Fensterweise Extraktion (--window) ----------
+
+    def test_fenster_teilt_an_ueberschriften(self):
+        """windows() teilt deterministisch und nicht-überlappend an Leerzeilen/Überschriften (keine verwaiste
+        Überschrift am Fensterende), lange Blöcke an Satzgrenzen (`. `), nötigenfalls hart; --dry-run zählt Fenster."""
+        text = (
+            "# Gesamttitel\n\n"
+            "## Abschnitt 1\n\n"
+            "Erster Absatz mit genug Inhalt für das erste Fenster des Dokuments.\n\n"
+            "## Abschnitt 2\n\n"
+            "Zweiter Absatz mit genug Inhalt, sodass Abschnitt 2 ein eigenes Fenster beginnt.\n\n"
+            "## Abschnitt 3\n\n"
+            "Dritter Absatz am Ende des langen Dokuments für das dritte Fenster."
+        )
+        fens = G.windows(text, max_chars=120)
+        self.assertEqual(fens, G.windows(text, max_chars=120))  # deterministisch
+        self.assertGreaterEqual(len(fens), 3)
+        self.assertTrue(all(len(w) <= 120 for w in fens))
+        # Keine Überschrift bleibt verwaist am Ende eines Fensters hängen
+        self.assertTrue(any(w.startswith("## Abschnitt 2") for w in fens))
+        self.assertTrue(any(w.startswith("## Abschnitt 3") for w in fens))
+        # Kurztext bleibt genau ein Fenster
+        self.assertEqual(G.windows("Kurzer Text.", max_chars=120), ["Kurzer Text."])
+        # Einzelblock > max_chars: Satzgrenze (`. `) und harte Teilung
+        satz_block = "Erster Satz hier. Zweiter Satz folgt. Dritter Satz danach."
+        sf = G.windows(satz_block, max_chars=38)
+        self.assertEqual(sf, ["Erster Satz hier. Zweiter Satz folgt.", "Dritter Satz danach."])
+        hart = G.windows("X" * 25, max_chars=10)
+        self.assertEqual(hart, ["X" * 10, "X" * 10, "X" * 5])
+
+        # --dry-run zeigt Aufrufe ohne und mit --window
+        lang = self.root / "10_Projekt/Lang.md"
+        make(self.root, {"10_Projekt/Lang.md": text})
+        out = io.StringIO()
+        with stubs(self.root, detection([lang]), {}), mock.patch.object(G, "MAX_CHARS", 120), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(G.cmd_run(NS(model="m", workers=1, limit=0, dry_run=True, window=True)), (0, 0))
+        txt = out.getvalue()
+        self.assertIn("ca. 1 Aufrufe (ohne --window)", txt)
+        self.assertIn(f"ca. {len(fens)} Aufrufe (mit --window)", txt)
+
+    def test_fenster_merge_zu_einem_cache_eintrag(self):
+        """run --window ruft jedes Fenster mit Kopfzeile `Titel: ... (Fenster i von n)` auf, führt die Ergebnisse
+        dedupliziert (max. 12 Entitäten, max. 10 Relationen) zu einem Cache-Eintrag mit `"window": true` zusammen;
+        alte Cache-Einträge ohne `"window": true` gelten mit --window als offen."""
+        lang_path = self.root / "10_Projekt/Lang.md"
+        alt_path = self.root / "20_Betrieb/Alt.md"
+        lang_doc = (
+            "# Langdokument\n\n"
+            "## Teil 1\n\n"
+            "Der Alpha-Prozess steuert die Freigabe im Team Betrieb mit klaren Regeln und Prüfschritten.\n\n"
+            "## Teil 2\n\n"
+            "Das Beta-Modul ergänzt den Alpha-Prozess und liefert Kennzahlen an das Team Betrieb."
+        )
+        make(self.root, {"10_Projekt/Lang.md": lang_doc, "20_Betrieb/Alt.md": DOC_B})
+        prompts = []
+        antworten = [
+            {"summary": "", "entities": [{"name": "Alpha-Prozess", "type": "process"}, {"name": "Team Betrieb", "type": "org"}],
+             "relations": [{"source": "Alpha-Prozess", "target": "Team Betrieb", "relation": "uses", "evidence": "EXTRACTED"}]},
+            {"summary": "Zweite Zusammenfassung gewinnt als erste nicht-leere.",
+             "entities": [{"name": "alpha-prozess", "type": "process"}, {"name": "Beta-Modul", "type": "tool"}],
+             "relations": [{"source": "ALPHA-PROZESS", "target": "Team Betrieb", "relation": "uses", "evidence": "INFERRED"},
+                           {"source": "Beta-Modul", "target": "Alpha-Prozess", "relation": "depends_on", "evidence": "EXTRACTED"}]},
+        ]
+
+        def fake_win_chat(model, user, timeout=240, **_):
+            prompts.append(user)
+            idx = (len(prompts) - 1) % len(antworten)
+            return json.loads(json.dumps(antworten[idx])), {"prompt_eval_count": 10, "eval_count": 5}
+
+        # Alt.md hat bereits einen Cache-Eintrag OHNE "window": True → muss mit --window neu laufen, --limit 1 nimmt nur 1
+        old_cache = {str(alt_path): {"nodes": [{"id": G.docid("20_Betrieb/Alt.md"), "label": "Beta",
+                                                "file_type": "document", "source_file": "20_Betrieb/Alt.md"}],
+                                     "edges": [], "hyperedges": []}}
+        with stubs(self.root, detection([lang_path, alt_path]), old_cache, fake_win_chat) as store, \
+                mock.patch.object(G, "MAX_CHARS", 120), contextlib.redirect_stdout(io.StringIO()):
+            # Erstlauf mit --limit 1: extrahiert Lang.md (2 Fenster)
+            self.assertEqual(G.cmd_run(NS(model="m", workers=1, limit=1, window=True)), (1, 0))
+            self.assertEqual(len(prompts), 2)
+            self.assertIn("Titel: Langdokument (Fenster 1 von 2)", prompts[0])
+            self.assertIn("Titel: Langdokument (Fenster 2 von 2)", prompts[1])
+            g = store[str(lang_path)]
+            self.assertTrue(g.get("window"))
+            self.assertEqual(g["nodes"][0]["summary"], "Zweite Zusammenfassung gewinnt als erste nicht-leere.")
+            ent_labels = [n["label"] for n in g["nodes"] if n.get("file_type") == "rationale"]
+            self.assertEqual(ent_labels, ["Alpha-Prozess", "Team Betrieb", "Beta-Modul"])  # dedupliziert
+            rel_edges = [e for e in g["edges"] if e["relation"] == "related_to"]
+            self.assertEqual(len(rel_edges), 2)  # doppelte Relation dedupliziert
+
+            # Zweiter Lauf ohne Limit: Lang.md ist fertig (window: True), Alt.md ohne window: True wird neu extrahiert
+            prompts.clear()
+            self.assertEqual(G.cmd_run(NS(model="m", workers=1, limit=0, window=True)), (1, 0))
+            self.assertEqual(len(prompts), 1)
+            self.assertIn("Titel: Beta (Fenster 1 von 1)", prompts[0])
+            self.assertTrue(store[str(alt_path)].get("window"))
+
+            # Dritter Lauf: alles im Cache mit window: True → 0 Aufrufe
+            prompts.clear()
+            self.assertEqual(G.cmd_run(NS(model="m", workers=1, limit=0, window=True)), (0, 0))
+            self.assertEqual(prompts, [])
+
+        # Kappen bei 12 Entitäten und 10 Relationen beim Zusammenführen
+        viel = [{"summary": "S",
+                 "entities": [{"name": f"Entitaet {i:02d}", "type": "concept"} for i in range(1, 10)],
+                 "relations": [{"source": f"Entitaet {i:02d}", "target": f"Entitaet {i+1:02d}",
+                                "relation": "uses", "evidence": "INFERRED"} for i in range(1, 8)]},
+                {"summary": "Ignoriert",
+                 "entities": [{"name": f"Entitaet {i:02d}", "type": "concept"} for i in range(8, 20)],
+                 "relations": [{"source": f"Entitaet {i:02d}", "target": f"Entitaet {i+1:02d}",
+                                "relation": "uses", "evidence": "INFERRED"} for i in range(7, 16)]}]
+        merged = G.merge_window_results(viel)
+        self.assertEqual(merged["summary"], "S")
+        self.assertEqual(len(merged["entities"]), 12)
+        self.assertEqual(len(merged["relations"]), 10)
+
+    def test_fenster_ein_fenster_scheitert_dokument_scheitert(self):
+        """Scheitert ein einzelnes Fenster endgültig, scheitert das gesamte Dokument ohne halben Cache-Eintrag."""
+        lang_path = self.root / "10_Projekt/Lang.md"
+        lang_doc = (
+            "# Langdokument\n\n"
+            "## Teil 1\n\n"
+            "Erster langer Abschnitt mit genügend Text für das erste Fenster im Testlauf.\n\n"
+            "## Teil 2\n\n"
+            "Zweiter langer Abschnitt mit genügend Text für das zweite Fenster, das scheitern soll."
+        )
+        make(self.root, {"10_Projekt/Lang.md": lang_doc})
+
+        def fake_second_fails(model, user, timeout=240, **_):
+            if "(Fenster 2 von 2)" in user:
+                raise G.KeinJson("leer im zweiten Fenster", text="kaputt")
+            return json.loads(json.dumps(RES)), {"prompt_eval_count": 10, "eval_count": 5}
+
+        with stubs(self.root, detection([lang_path]), {}, fake_second_fails) as store, \
+                mock.patch.object(G, "MAX_CHARS", 120), contextlib.redirect_stdout(io.StringIO()):
+            done, fail = G.cmd_run(NS(model="m", workers=1, limit=0, window=True))
+        self.assertEqual((done, fail), (0, 1))
+        self.assertNotIn(str(lang_path), store)  # kein halber Cache-Eintrag
 
 
 if __name__ == "__main__":

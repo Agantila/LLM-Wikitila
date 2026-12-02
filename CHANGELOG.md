@@ -4,6 +4,59 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [Unreleased]
 
+Architektur-Audit & Produktionshärtung gegen das hybride Second-Brain-/AIOS-Referenzmodell (Plan `pm/plans/2026-12-02-second-brain-architektur-audit.md`, ADR-019, B-077 bis B-081, B-084).
+
+### Korrigiert
+- **Freshness-Vertrag bei `stale_after` geschlossen (ADR-019, B-077):** Ein bestätigter Register-Eintrag (`authority_confirmed: true`) mit abgelaufenem `stale_after` setzt `answer_status` auf Top-1 nun verbindlich auf `belegt_gueltigkeit_unbestaetigt` (`trace.gate` nennt `stale_after`), wie in `docs/operations.*.md` zugesichert.
+- **Kein stiller Drift in `search()` (ADR-019, B-077):** `search()` meldet veraltetes `INDEX_FORMAT`, geänderte Index-Optionen (`optionen_geaendert`) und optionales Index-Alter (`[index] warn_stale_hours`) direkt in `warnings`.
+- **Durchgängige Cloud-Grenze & Inhaltsmaskierung vor Versand (ADR-019, B-078):** Alle externen Endpunkte (`wikitila_graph.py`, `[embedding]`, `[decision]`) prüfen auf `localhost` und verlangen ausdrückliche Freigabe (`--allow-cloud` / `[privacy] allow_cloud_endpoints = true`); vor jedem Cloud-Versand läuft der Inhalt zwingend durch `ausgabe_maskierung(cfg)`; Dateien unter `[privacy] local_only` oder mit Frontmatter `cloud: deny`/`privacy: local` bleiben lokal suchbar, verlassen aber nie den Rechner; Cloud-Graph-Läufe schreiben ein dokumenttextfreies Transfer-Protokoll nach `graphify-out/wikitila_cloud_audit.jsonl`; `doctor` meldet externe Endpunkte mit `CLOUD_ENDPOINT_KONFIGURIERT`.
+
+### Hinzugefügt
+- **`wikitila.py search --refresh` (B-077):** Führt vor der Suche deterministisch den inkrementellen `build` aus (stdout bleibt bei `--json` reines JSON).
+- **`wikitila.py verify [datei | --all] [--strict-numbers] [--json]` (`wikitila_verify.py`, ADR-019, B-079):** Modellfreie Stdlib-Belegprüfung für interne Wikilinks/Markdown-Links, zeichenweise Zitate gegen Originale (inkl. Office/PDF über `wikitila_extract.py`, Auslassungszeichen `...`/`[...]`/`…`) sowie Zahlen-, Datums- und Versions-Treue (`--strict-numbers` prüft zusätzlich DE/EN-Zahlwörter); Exit 1 bei Verstoß, neuer Konfigurationsblock `[verify]`.
+- **`wikitila.py triage [--with-verify] [--json]` (ADR-019, B-080):** Gebündelte Menschen-Triage-Queue ausschließlich für echte offene Entscheidungen (`stale_authority`, `unconfirmed_authority`, `authority_conflict`, `source_health`, optional `evidence_violations`); Exit 1 bei offenen Fällen; dokumentiertes Provenienz-Profil (`source_url`, `source_sha256`, `captured_at`, `trust_tier`).
+- **`wikitila.py preflight <datei> [--strict-numbers] [--json]` (ADR-019, B-081):** Einheitliches Aufnahme-Gate (`lint` + `verify` + FTS5-Ähnlichkeitssuche + Register-Wert-Konfliktprüfung); `"reject"` Exit 1, `"review"`/`"ok"` Exit 0.
+- **Stdlib-HTML-Snapshot-Extraktor (`.html`/`.htm`, Opt-in, ADR-019, B-081):** `wikitila_extract.py` extrahiert über `html.parser` Titel, Meta-Description, Überschriften (`h1`–`h3`), Absätze und Tabellen (ohne `<script>`/`<style>`/`<nav>`/`<footer>`, Tiefenschutz `MAX_HTML_DEPTH`); aktivierbar über `[corpus] include_ext`.
+
+## [0.7.0] — 2026-12-02
+
+Fix-Release für die offenen Punkte aus Backlog und Projektgedächtnis (Plan 2026-12-01-offene-punkte-0.7.0, ADR-014 bis ADR-017).
+
+### Korrigiert
+- **Register-Alias ist ein Wort-Treffer (ADR-014).** Die kanonische Datei wird nur noch gehoben, wenn ein ganzes Wort der Frage in `id`, `scope` oder `aliases` des Eintrags steht (Wortgruppen aus `aliases` nur vollständig). Vorher wirkte auch `note` und jeder Teilstring eines Alias-Worts: `proj` traf „Projekt“, ein Wort nur aus der Notiz hob die kanonische Datei **ohne jeden Texttreffer** — und aus `nicht_belegt` wurde `belegt`. `doctor` meldet mit `REGISTER_NOTE_OHNE_WIRKUNG` (Hinweis), welche Wörter aus `note` vorher gewirkt hätten. Neues Feld `aliases` im Register, neue Schlüssel `[authority] alias_fields` (Vorgabe `["id", "scope", "aliases"]`) und `[authority] alias_match` (Vorgabe `"wort"`; `"teilstring"` ist das alte Verhalten und bleibt einen Release lang als Vergleichsbasis und Rückweg).
+- **Geänderte Index-Optionen erreichen den ganzen Bestand (ADR-015).** `[index] max_chunk_chars`, `[index] min_chunk_chars`, `[corpus] max_extracted_chars` und `[index] frontmatter_fields` bestimmen, was `build` aus einer unveränderten Datei macht — der Hashvergleich merkte einen Wechsel nicht, der Bestand lief mit dem alten Stand weiter. Jetzt speichert `build` die Optionen im Index (`meta.processing`); ein Wechsel löst einen Vollneubau aus („Index-Optionen geändert (index.max_chunk_chars: 450 → 120): Vollneubau“), und bis dahin melden `check` (Drift, neuer Schlüssel `options_changed`), `status` (Hinweis, `options_changed`) und `doctor` (Befund `INDEX_OPTIONEN`, `--fix` baut neu).
+- **Beim Chunking entfällt nichts.** Zu kurze Abschnitte — Einleitung ohne Überschrift, Überschrift ohne eigenen Text wie `# TikTok Specs` vor `## Safe Zones` — wurden verworfen und waren nirgends im Index. Sie stehen jetzt im Body des Nachbar-Abschnitts, dessen `heading` die eigene Überschrift bleibt; ein Rest am Ende hängt am letzten Chunk. Indexformat 4 → 5.
+- **`top1_missing_terms` gegen den unmaskierten Text.** Ein maskierter Begriff (Schlüssel, Passwort, Telefonnummer) wurde als „fehlt im Top-1-Ergebnis“ gemeldet, obwohl er darin steht. Zwei latente Maskierungsstellen (Decision-Kandidaten, Graph-Label) laufen jetzt über dieselbe zentrale Maskierung.
+- **Bestandsordner: `graphify-out/` in der `.gitignore`.** `init` trägt jetzt auch den Graph-Ordner ein (idempotent); er enthält Cache, Laufprotokolle und seit 0.7.0 gesicherte Rohantworten mit Dokumenttext.
+
+### Hinzugefügt
+- **`[privacy] mask_contacts` (Opt-in, ADR-016, Vorgabe `false`).** Maskiert E-Mail-Adressen, Telefonnummern und IBANs in allen Textausgaben — mit bewusst zurückhaltenden Regeln (Telefon braucht führende `0`/`+`/`(` und ein Trennzeichen, kein Datum, keine Preiskette; IBAN nur mit stimmiger Prüfziffer). Ein verpasster Treffer steht nur im Text, ein Fehlalarm würde echten Beleg verstecken.
+- **`[index] frontmatter_fields` (Opt-in, ADR-017 „vorgeschlagen“, Vorgabe `[]`).** Weitere flache Frontmatter-Zeilen (`tags`, `type`) werden durchsuchbar — Messinstrument für die Entscheidung, ob solche Felder Vorgabe werden.
+- **`wikitila_graph.py stats` und `verify`** (nur Standardbibliothek): Kennzahlen aus `graph.json` bzw. Prüfung jedes Dokument-Cache-Eintrags gegen den vollständigen Quelltext (Entitäten und Relationen `supported`/`unsupported`/`absent`, AST-Code-Caches und `stat-index.json` übersprungen, nur berichtend).
+- **`wikitila_graph.py run --window`** (Opt-in): lange Dokumente fensterweise statt gekürzt extrahieren, ein Cache-Eintrag je Dokument (`"window": true`).
+- **Roh-Sicherung und Reasoning-Diagnose im Graph-Lauf.** Endgültig gescheiterte Antworten landen in `graphify-out/wikitila_fehlgeschlagen.jsonl` (Zählwerte, Reasoning-Umfang, bis 2 000 Zeichen Text, höchstens 50 je Lauf); die `KeinJson`-Meldung nennt completion_tokens und Reasoning-Zeichen, wenn das Token-Budget vermutlich ins Denken ging; `wikitila_run_summary.json` zählt `roh_gesichert`.
+- **`tools/gates.sh`**: alle sechs Gates in einem Aufruf (Interpreterwahl wie `install.sh`, `--ohne-ruff`, `--nur-interpreter`). Die CI führt das Kodierungs-Gate (ohne UTF-8-Vorgabe) jetzt als eigenen Schritt (Linux).
+- **Wächtertests** für Regeln aus dem Projektgedächtnis: Negativ-Stichwörter nicht im Demo-Korpus, Maskierung über alle Befehle, Index-Fingerabdruck (ADR-006 mechanisch), `type` im Katalog geprüft (`unbekannte_typen` im `--json`), Katalogfall „superseded“ nur über das Frontmatter erreichbar, Interpreterwahl von `tools/gates.sh`.
+- Achter Fall im Beispielkatalog (`type: frontmatter`, B-022) und Messspalte „häufigster Begriff“ in `tools/bench.py` (B-012).
+- `doctor --fix` baut auch bei abweichenden Index-Optionen neu.
+
+### Geändert
+- `check --json` und `status --json` tragen den zusätzlichen Schlüssel `options_changed` (Liste, leer bei Übereinstimmung).
+- `validate_catalog.py --json` trägt `unbekannte_typen`; ein `type` außerhalb von `stichwort · paraphrase · aktueller-stand · frontmatter` ist eine Warnung mit Zeile, kein Fehler.
+- Doku ohne feste Messwerte: `docs/validation.*.md`, `docs/agentic-setup.*.md` §5 verweisen auf CI und `pm/STATUS.md`; README und `docs/benefits.*.md` nennen Datum und Version ihrer Messung; Eintrittsblock §8 verbietet Bestandszahlen und das Committen von `graphify-out/`. Neue Abschnitte „Index-Optionen ändern“ und „Zahlen live abrufen“ in `docs/operations.*.md`.
+
+### Migration
+- **Indexformat 4 → 5** (Partnerinstallationen von 0.4.x: 3 → 5): Der erste `build` baut vollständig neu („Indexformat 4 → 5: Vollneubau“); Embeddings danach mit `embed` neu erzeugen. Die Meldung „fehlen nach dem Vollneubau im Index“ für unlesbare Dateien ist erwartet.
+- **Alias-Regel geändert:** Ranking und Antwortstatus können sich von 0.6.0 unterscheiden — Fragen, die nur über `note` oder einen Teilstring `belegt` waren, sind jetzt korrekt `nicht_belegt`. Vor dem Freigeben am eigenen Katalog mit und ohne `[authority] alias_match = "teilstring"` messen; `aliases` in Einträgen pflegen, deren Thema mit anderen Wörtern gesucht wird als in `scope` steht (`docs/authority-register.de.md`).
+- **Neue Konfigurationsschlüssel:** `authority.alias_fields`, `authority.alias_match`, `index.frontmatter_fields`, `privacy.mask_contacts` — alle mit Vorgabewerten, keine Pflichtangabe; `init` übernimmt sie beim Neuanlegen der `wikitila.toml`, Bestandsordner bleiben ohne die Schlüssel gültig (Vorgaben gelten).
+- **`graphify-out/` in `.gitignore`:** Bestandsordner einmal `init` ausführen (idempotent) oder die Zeile von Hand ergänzen.
+- **`confirmed_boost` (0.6.0) ist nicht am Katalog kalibriert** — vor einem Release am eigenen Katalog prüfen (RC-Messung, `CONTRIBUTING.md`).
+
+## [0.6.0] — 2026-12-01
+
+### Hinzugefügt
+- **Confirmed-Boost für Register-Themen.** Einträge mit `authority_confirmed: true` heben ihre kanonische Datei bei Themen-Treffer (Frage-Token im Register-`alias`, gebildet aus `id` + `scope` + `note`) auf RRF-Spitzenniveau: neuer konfigurierbarer Schlüssel `[rank].confirmed_boost` (Default 0.0175). Vorschläge (`authority_confirmed: false`) bleiben beim einordnenden Bodenwert 0.015. Bisher hob der Themen-Treffer jede kanonische Datei nur auf 0.015, was thematisch verwandte Aggregate (Design-Systeme, Muster-Kataloge, Brand-Reports) als Rang 1 nicht verdrängte. Neuer Test `test_authority_confirmed_boost_beats_unconfirmed_scope`, Vorlagenabgleich in `config.example.toml` erweitert.
+
 ## [0.5.0] — 2026-12-01
 
 Enthält die gesamte Produktionshärtung (0.4.2) nach dem Review aus einer Partnerinstallation, die Vertrags- und Betriebsverbesserungen (0.5.0) sowie direkte Unterstützung für Office-Standard-Dateitypen (ADR-013) und Qualitäts-/Performance-Härtung (B-011, AO-1 bis AO-6). Pläne: [pm/plans/2026-11-30-partnerreview.md](pm/plans/2026-11-30-partnerreview.md), [pm/plans/2026-12-01-office-dateitypen.md](pm/plans/2026-12-01-office-dateitypen.md), Review: [review/report-2026-11-30-partnervault.md](review/report-2026-11-30-partnervault.md). Darin die Vertragsänderungen für 0.5.0, am 2026-12-01 entschieden (ADR-007, 008, 009, 011 und 013). **Einmaliger Vollneubau beim ersten `build` nach dem Upgrade:** `INDEX_FORMAT` steigt von `"3"` auf `"4"` (Rohbyte-Hashing und Office-Extraktion, ADR-006).

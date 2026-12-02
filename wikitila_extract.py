@@ -7,8 +7,9 @@ unverändert greifen wie bei Markdown. Die Überschrift einer Fundstelle benennt
 Dokument: Überschrift (`.docx`/`.odt`), Blattname (`.xlsx`/`.ods`), `Folie N: Titel`
 (`.pptx`/`.odp`), `Seite N` (`.pdf`).
 
-Unterstützt ohne Zusatzpakete: `.md`, `.txt`, `.csv`, `.tsv`, `.rtf` und die XML-Container
-`.docx`, `.xlsx`, `.pptx` (OOXML) sowie `.odt`, `.ods`, `.odp` (OpenDocument).
+Unterstützt ohne Zusatzpakete: `.md`, `.txt`, `.csv`, `.tsv`, `.rtf`, die XML-Container
+`.docx`, `.xlsx`, `.pptx` (OOXML) sowie `.odt`, `.ods`, `.odp` (OpenDocument) und als Opt-in
+`.html`/`.htm` (lokale Web-Snapshots über `html.parser`, ADR-019).
 `.pdf` nutzt das optionale Paket `pypdf` (rein Python, BSD-3-Clause); fehlt es, lautet der
 Grund `fehlendes_paket` — nie ein Absturz, nie ein stilles Überspringen.
 
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+from html.parser import HTMLParser
 import importlib.util
 import io
 import posixpath
@@ -34,7 +36,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-TEXT_EXTS = frozenset({".md", ".txt", ".csv", ".tsv", ".rtf"})
+TEXT_EXTS = frozenset({".md", ".txt", ".csv", ".tsv", ".rtf", ".html", ".htm"})
 BINARY_EXTS = frozenset({".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".pdf"})
 OFFICE_STDLIB_EXTS = frozenset({".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".csv", ".tsv", ".rtf"})
 LEGACY_OFFICE_EXTS = frozenset({".doc", ".xls", ".ppt"})
@@ -42,12 +44,13 @@ UNEXTRACTABLE_REASONS = frozenset({"fehlendes_paket", "verschluesselt", "beschae
 
 OLE2_SIG = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
-# Sicherheitsgrenzen für unvertrauenswürdige Office-Container (ADR-013)
+# Sicherheitsgrenzen für unvertrauenswürdige Office-Container (ADR-013) und HTML-Snapshots (ADR-019)
 MAX_XML_MEMBER_BYTES = 20_000_000   # 20 MB unkomprimiertes XML je Archiv-Eintrag
 MAX_XML_TOTAL_BYTES = 50_000_000    # 50 MB unkomprimiertes XML gesamt je Datei
 MAX_SHEET_COLS = 200                # Schutz gegen table:number-columns-repeated="16384" in Calc
 MAX_SHEET_CELLS = 50_000            # Obergrenze nicht-leerer Zellen je Arbeitsmappe
 MAX_RTF_DEPTH = 128
+MAX_HTML_DEPTH = 128
 
 # AO-1 (NVIDIA/auto-ontology kb_coverage.py): Unicode-Bindestriche auf ASCII `-` abbilden
 _UNICODE_HYPHENS = str.maketrans({
@@ -1016,6 +1019,179 @@ def _extract_pdf(path: Path) -> ExtractedDoc:
     return ExtractedDoc(title=title, description=desc, body="\n\n".join(sections))
 
 
+# ---------- HTML / HTM (reine Standardbibliothek, Opt-in via include_ext, ADR-019) ----------
+_HTML_SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "template", "nav", "footer"})
+_HTML_VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"})
+_HTML_BLOCK_TAGS = frozenset({"p", "div", "section", "article", "main", "header", "aside", "blockquote", "pre", "li", "dt", "dd"})
+_HTML_HEAD_LEVELS = {"h1": 1, "h2": 2, "h3": 3, "h4": 3, "h5": 3, "h6": 3}
+
+
+class _HTMLDocParser(HTMLParser):
+    """Strukturerhaltender HTML-Extraktor (Stdlib): überspringt Skripte/Styles/Navigation,
+    erhält Titel, Beschreibung, Überschriften (h1..h3 -> Markdown), Absätze und Tabellen."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.title = ""
+        self.description = ""
+        self.blocks: list[str] = []
+        self._depth = 0
+        self._skip_depth = 0
+        self._in_title = False
+        self._title_buf: list[str] = []
+        self._head_level = 0
+        self._buf: list[str] = []
+        self._in_li = False
+        self._in_table = False
+        self._in_caption = False
+        self._table_caption: list[str] = []
+        self._table_rows: list[list[str]] = []
+        self._cur_row: list[str] | None = None
+        self._in_cell = False
+        self._cell_buf: list[str] = []
+        self._table_cells = 0
+        self.truncated = False
+
+    def _flush_buf(self, *, prefix: str = "") -> None:
+        raw = " ".join("".join(self._buf).split())
+        self._buf = []
+        if raw:
+            self.blocks.append(f"{prefix}{raw}" if prefix else raw)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t not in _HTML_VOID_TAGS:
+            self._depth += 1
+            if self._depth > MAX_HTML_DEPTH:
+                raise _ContainerError("beschaedigt")
+        if self._skip_depth > 0:
+            if t not in _HTML_VOID_TAGS:
+                self._skip_depth += 1
+            return
+        if t in _HTML_SKIP_TAGS:
+            if t not in _HTML_VOID_TAGS:
+                self._skip_depth = 1
+            return
+        if t == "meta":
+            amap = {k.lower(): (v or "").strip() for k, v in attrs if k}
+            if amap.get("name", "").lower() == "description" and amap.get("content") and not self.description:
+                self.description = amap["content"]
+            return
+        if t == "title":
+            self._in_title = True
+            return
+        if t == "br":
+            if self._in_cell:
+                self._cell_buf.append(" ")
+            else:
+                self._buf.append("\n")
+            return
+        if t == "table":
+            self._flush_buf()
+            self._in_table = True
+            self._table_caption = []
+            self._table_rows = []
+            self._cur_row = None
+            return
+        if self._in_table:
+            if t == "caption":
+                self._in_caption = True
+            elif t == "tr":
+                self._cur_row = []
+            elif t in ("td", "th") and self._cur_row is not None:
+                self._in_cell = True
+                self._cell_buf = []
+            return
+        if t in _HTML_HEAD_LEVELS:
+            self._flush_buf()
+            self._head_level = _HTML_HEAD_LEVELS[t]
+        elif t == "li":
+            self._flush_buf()
+            self._in_li = True
+        elif t in _HTML_BLOCK_TAGS:
+            self._flush_buf()
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t not in _HTML_VOID_TAGS and self._depth > 0:
+            self._depth -= 1
+        if self._skip_depth > 0:
+            if t not in _HTML_VOID_TAGS:
+                self._skip_depth -= 1
+            return
+        if t == "title":
+            self._in_title = False
+            if not self.title:
+                self.title = " ".join("".join(self._title_buf).split())
+            self._title_buf = []
+            return
+        if self._in_table:
+            if t == "caption":
+                self._in_caption = False
+            elif t in ("td", "th") and self._in_cell:
+                self._in_cell = False
+                if self._cur_row is not None and len(self._cur_row) < MAX_SHEET_COLS:
+                    val = " ".join("".join(self._cell_buf).split())
+                    self._cur_row.append(val)
+                    if val:
+                        self._table_cells += 1
+                self._cell_buf = []
+            elif t == "tr" and self._cur_row is not None:
+                if any(self._cur_row):
+                    if self._table_cells <= MAX_SHEET_CELLS:
+                        self._table_rows.append(self._cur_row)
+                    else:
+                        self.truncated = True
+                self._cur_row = None
+            elif t == "table":
+                self._in_table = False
+                cap = " ".join("".join(self._table_caption).split()) or "Tabelle"
+                sec = _format_table_sheet(normalize_text(cap), self._table_rows)
+                if sec:
+                    self.blocks.append(sec)
+                self._table_rows = []
+                self._table_caption = []
+            return
+        if t in _HTML_HEAD_LEVELS and self._head_level:
+            lvl = self._head_level
+            self._head_level = 0
+            self._flush_buf(prefix="#" * lvl + " ")
+        elif t == "li" and self._in_li:
+            self._in_li = False
+            self._flush_buf(prefix="- ")
+        elif t in _HTML_BLOCK_TAGS:
+            self._flush_buf()
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0 or not data:
+            return
+        if self._in_title:
+            self._title_buf.append(data)
+            return
+        if self._in_table:
+            if self._in_caption:
+                self._table_caption.append(data)
+            elif self._in_cell:
+                self._cell_buf.append(data)
+            return
+        self._buf.append(data)
+
+
+def _extract_html(path: Path) -> ExtractedDoc:
+    try:
+        raw = path.read_bytes()
+    except OSError as e:
+        raise _ContainerError("unlesbar") from e
+    text = _decode_text_bytes(raw)
+    parser = _HTMLDocParser()
+    parser.feed(text)
+    parser.close()
+    parser._flush_buf()
+    body = normalize_text("\n\n".join(parser.blocks))
+    return ExtractedDoc(title=normalize_text(parser.title), description=normalize_text(parser.description),
+                        body=body, truncated=parser.truncated)
+
+
 # ---------- Einheitlicher Einstieg ----------
 _EXTRACTORS = {
     ".docx": _extract_docx,
@@ -1028,6 +1204,8 @@ _EXTRACTORS = {
     ".tsv": lambda p: _extract_csv(p, delimiter="\t"),
     ".rtf": _extract_rtf,
     ".pdf": _extract_pdf,
+    ".html": _extract_html,
+    ".htm": _extract_html,
 }
 
 

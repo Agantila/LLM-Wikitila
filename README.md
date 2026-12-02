@@ -18,6 +18,8 @@ LLM-Wikitila makes a project folder (second brain, documentation folder, Markdow
 | No vector store required | SQLite FTS5/BM25 suffices; embeddings are measurably unnecessary |
 | No model in the runtime path | Decision models measurably worsened ranking and answer gating |
 
+*Measured 2026-11-15 with LLM-Wikitila 0.1.0–0.2.0 on the owner’s private 50-question catalog; not reproducible from the repo. These values age with every change to corpus, catalog, and code — the current state of the tool chain is in the [CI](https://github.com/Agantila/LLM-Wikitila/actions), that of a vault comes from its own catalog ([docs/validation.en.md](docs/validation.en.md)).*
+
 Details and measurement limits: [docs/benefits.en.md](docs/benefits.en.md) · [docs/validation.en.md](docs/validation.en.md)
 
 ## Quick start
