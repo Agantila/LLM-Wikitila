@@ -4,6 +4,12 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [Unreleased]
 
+### Added
+- **Deterministic read-only folder inspection (`wikitila.py inspect [--sample-limit 500] [--json]`, ADR-020, B-085).** Strictly read-only subcommand (never writes files, exit 0) that classifies any project folder into `greenfield`, `second_brain_migration`, or `wikitila_upgrade`, reports runtime/FTS5/`pypdf`/cloud-drive status, file inventory, Second-Brain signals (`.obsidian/`, `.sbs/`, `raw/`/`archive/`/`inbox/`, sensitive-folder candidates for `[privacy] local_only`, bounded 4 KB frontmatter sample), Wikitila upgrade state (`INDEX_FORMAT`, `options_changed`, `register_note_unused_count`, `.gitignore` gaps, legacy graph cache, `entry_block_status`), and structured `recommended_actions` (`required`/`ask_owner`/`optional`). All text output passes through `ausgabe_maskierung(cfg)`, locked in `TestJsonContract`.
+- **Non-blocking `doctor` hint `ENTRY_BLOCK_VERALTET` (ADR-020, B-086).** Emitted at level `hinweis` (exit 0) when a target vault's `AGENTS.md`/`CLAUDE.md` references `wikitila.py` but lacks the `v0.7.0+` write/verification contract (`preflight`, `verify`, `triage`). Refreshed `cmd_init` next-step output accordingly.
+- **Single-source onboarding & upgrade Skill playbooks (ADR-020, B-087).** Added `skills/llm-wikitila/references/onboarding-and-upgrade.md` (three-mode playbook) and `skills/llm-wikitila/references/vault-entry-block.md` (canonical `v0.7.0+` vault contract); updated `skills/llm-wikitila/SKILL.md` to start with `inspect --json`.
+- **Unified Universal Bootstrap Prompt & drift guardian test (ADR-020, B-088).** Replaced the two separate 60-line setup and upgrade prompts in `docs/agentic-setup.{en,de}.md` with one concise ~20-line Universal Bootstrap Prompt covering greenfield setup, Second-Brain transitions, and Wikitila upgrades, synchronized the §8 vault entry block, updated `README.md`/`README.de.md`, and added `test_onboarding_und_entry_block_synchron` to prevent future doc/skill drift.
+
 ## [0.7.0] — 2026-12-02
 
 Fix-Release für die offenen Punkte aus Backlog und Projektgedächtnis (Plan `pm/plans/2026-12-01-offene-punkte-0.7.0.md`, ADR-014 bis ADR-017) sowie Second-Brain-Architektur-Härtung (Plan `pm/plans/2026-12-02-second-brain-architektur-audit.md`, ADR-019, B-077 bis B-081, B-084). Enthält zudem `0.6.0` (`confirmed_boost`, bislang nur lokal getaggt).

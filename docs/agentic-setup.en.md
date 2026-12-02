@@ -2,161 +2,39 @@
 
 This file is the working guide for **AI agents** (Hermes, Claude, Cursor, etc.) that set up, use, or maintain LLM-Wikitila in a project. (German version: [docs/agentic-setup.de.md](agentic-setup.de.md).)
 
-## 0. Setup prompt — paste into any agent harness
+## 0. Universal bootstrap prompt — setup, Second-Brain transition & upgrades
 
-For the optimal setup, **one** prompt is enough. Copy the block unchanged into Claude Code, Codex, Cursor, Hermes, or any other agent harness. The agent clarifies the open questions with you before it writes anything — the questions double as the requirements checklist for an optimal LLM wiki.
+**One** concise prompt works for all three scenarios — starting a fresh project folder (`greenfield`), transitioning an existing Second Brain / Obsidian / PARA / Karpathy-Wiki / AIOS / legacy `.sbs/` folder (`second_brain_migration`), or upgrading an existing LLM-Wikitila installation (`wikitila_upgrade`). Copy the block unchanged into Claude Code, Codex, Cursor, Hermes, or any other agent harness:
 
 ```text
-Set up LLM-Wikitila optimally in this folder (local, evidence-backed search over Markdown).
-Source of truth: https://github.com/Agantila/LLM-Wikitila (docs/ + skills/llm-wikitila/).
-Answer contract: belegt · widersprüchlich · belegt_gueltigkeit_unbestaetigt · nicht_belegt.
+Bring this folder onto the current LLM-Wikitila stack (fresh setup, Second-Brain transition, or version upgrade).
+Source of truth: https://github.com/Agantila/LLM-Wikitila
+Playbooks: skills/llm-wikitila/SKILL.md, skills/llm-wikitila/references/onboarding-and-upgrade.md,
+           and skills/llm-wikitila/references/vault-entry-block.md.
 
-Work in this order and ASK about every open point before writing:
-
-1. ROOT & SCOPE
-   - Which folder is the canonical vault? (Default: the current folder.)
-   - Which file types? (Default: .md, .txt plus the standard Office formats .docx/.xlsx/.pptx/.odt/.ods/.odp/.csv/.tsv/.rtf
-     with zero extra packages, and .pdf with optional `pip install pypdf`; legacy binary formats .doc/.xls/.ppt count as
-     exclusions in the manifest. An existing wikitila.toml keeps its configured include_ext until it is extended there.)
-   - What must go? → create/maintain .graphifyignore (node_modules, third-party code, copies, archives).
-   - Hidden folders (name starting with a dot: .trash, .obsidian, .wikitila-parts …) are not in
-     the index by default — deleted notes must not answer. Put only what search really needs into
-     [corpus] include_hidden; store generated material (PDF excerpts, parts) in a visible place.
-   - Large source stock (archive, raw/)? → do not index permanently: take it out of scope and
-     build it on demand with a config outside (docs/operations: single-index operation with an on-demand bridge).
-   - Is the folder in a cloud drive? → exclude .wikitila/ from synchronisation.
-
-2. TOOLING
-   - Clarify the platform: under Windows the interpreter is python or py -3 (python3 is often only
-     the Store alias); paths in the form C:/… .
-   - git clone https://github.com/Agantila/LLM-Wikitila.git — one tool copy, on a release
-     (or ./install.sh <folder>; under Windows wikitila.cmd or python wikitila.py --root <folder> init).
-   - Create wikitila.toml only for real deviations from config.example.toml.
-
-3. AUTHORITY (the core)
-   - Which files are authoritative (prices, decisions, figures, definitions)?
-   - Which sources are outdated, which supersedes what?
-   - Which facts are time-dependent (stale_after / review date)?
-   → fill authority_register.json. ONLY the human owner sets authority_confirmed: true.
-
-4. WRITE CONTRACT (search quality is created at write time)
-   - Frontmatter minimum for new files: mandatory `title` and `description`
-     as flat lines (`description` in quotes — an unquoted colon breaks strict
-     YAML parsers), recommended `type`, `status`, `tags`.
-     The index reads only title/description/status/superseded_by from frontmatter.
-   - Anchor the convention in the folder’s entry files
-     (AGENTS.md/CLAUDE.md, only with the owner’s approval): without this reference
-     agents never see the duty, and new files are created without a schema.
-   - Set up checks: wikitila.py preflight <file> (combines lint + verify + conflict pre-check)
-     for every new file, wikitila.py lint --all and verify --all as recurring target/actual reports,
-     and wikitila.py triage for open human decisions (expired stale_after, unconfirmed register
-     proposals, authority conflicts). Mandatory fields, exceptions and start date in wikitila.toml
-     ([lint], [verify]); add the project’s workflow states to status_values.
-
-5. INDEX & CHECKS
-   - wikitila.py --root <folder> build
-   - wikitila.py --root <folder> manifest   (coverage: what is excluded and why)
-   - wikitila.py --root <folder> check      (exit 0 = current, exit 1 = drift)
-   - wikitila.py --root <folder> doctor     (no BEFUND; read the notes)
-   - add .wikitila/ to .gitignore.
-
-6. ACCEPTANCE
-   - Create a question catalog (JSONL, ~50 cases: positiv/authority/coverage/negativ) with the owner.
-   - Split the catalog: python3 validate_catalog.py --catalog <catalog> --split --out-dir <folder>
-     (calibration for choosing, holdout only for confirming).
-   - Measure: python3 validate_catalog.py --root . --catalog <calibration> --explain
-     Targets belong to the vault: the first measurement is the baseline, the gate checks it
-     (--min-r10, --min-mrr). Follow up missed cases by class
-     (nicht_im_index, vokabular, fenster, ranking).
-   - Do not trust answer status belegt blindly: search joins terms with OR and
-     almost always finds something. Read unmatched_terms, top1_missing_terms and term_coverage.
-   - Answer gate rule only after measurement: --sweep-gate on the calibration part, confirm on
-     the holdout, then set [rank] abstain_min_len / abstain_max_coverage.
-
-7. GRAPH (optional, never as an evidence source)
-   - Only with explicit approval; name the duration first (≈0.3 documents/s with Ollama).
-     wikitila_graph.py run --dry-run shows the plan without a call.
-   - Backend: Ollama (local) or OpenAI-compatible. A cloud backend needs the owner’s explicit
-     approval (--allow-cloud): the head of every document leaves the machine.
-     Reasoning models: switch reasoning off via --extra-json.
-   - wikitila_graph.py run --model <model>, then build, then wikitila.py build.
-   - Proof: status shows entity assignments > 0 and no graph note.
-
-REPORT AT THE END (evidence per line):
-- Tool: version, platform, doctor (ok or findings)
-- Index: files, sections, drift (exit code of check), lint --all (violations/notes)
-- Graph (if built): backend, documents, assignments, graph notes
-- Acceptance: R@10, MRR, passages, answer status, negatives — against the vault’s targets
-- Open points and decisions of the owner
-Rules: never evaluate/test on a real vault; never write negative-test keywords into indexed docs.
+Follow this exact order and NEVER write, overwrite, or delete anything before owner approval:
+1. INSPECT (read-only): Ensure one versioned LLM-Wikitila copy is available (under Windows: python or py -3),
+   then run `wikitila.py --root . inspect --json`. Report the detected mode (`greenfield`,
+   `second_brain_migration`, or `wikitila_upgrade`), inventory, frontmatter sample, upgrade drift,
+   and every `recommended_actions` item.
+2. CLARIFY WITH OWNER: Ask every `ask_owner` decision from the playbook before writing — scope,
+   `.graphifyignore`, `raw/`/`inbox/`/`archive/` split, mapping existing frontmatter `status` values
+   into `[lint] status_values`, sensitive folders for `[privacy] local_only` / `cloud: deny`,
+   `authority_register.json` candidates (ONLY the human owner sets `authority_confirmed: true`),
+   legacy artifact handling (e.g. `.sbs/`, old RAG scripts), and permission to anchor/update the
+   v0.7.0+ vault entry block in `AGENTS.md`/`CLAUDE.md`.
+3. EXECUTE NON-DESTRUCTIVELY: Run `init` (idempotent, syncs `.gitignore` for `.wikitila/` + `graphify-out/`),
+   apply approved `wikitila.toml` deviations, `build`, `manifest`, `check`, `doctor`, `lint --all`,
+   `verify --all`, and `triage`. Optional knowledge graph only with explicit owner approval (`--dry-run` first;
+   cloud backends only with explicit `--allow-cloud`).
+4. ACCEPTANCE & REPORT: Validate with a split JSONL question catalog (`validate_catalog.py --split`,
+   calibration vs. holdout; never write negative-test keywords into indexed docs; never write fixed stock
+   or graph counts into `AGENTS.md`/`CLAUDE.md`). Deliver an evidence-per-line closing report.
 ```
+
+> **Migrating from legacy `.sbs/` or upgrading from `0.5.x`/`0.6.x`?** The Universal Bootstrap Prompt above replaces the separate setup and upgrade prompts (ADR-020). Detailed per-mode checklists live in one single source of truth: [skills/llm-wikitila/references/onboarding-and-upgrade.md](../skills/llm-wikitila/references/onboarding-and-upgrade.md).
 
 Tip: `coverage "question"` checks answer coverage up-front without ranking — useful when an agent classifies a question as unanswerable.
-
-## 0b. Upgrade prompt — migrate an existing LLM wiki/second brain onto the Wikitila stack
-
-For a **migration** (legacy search layer `sbs_search.py`/`second_brain_stack`, `.sbs/`, `SBS_*`, or an existing second brain without evidence-backed search), copy this block into any agent harness:
-
-```text
-Lift this existing LLM wiki/second brain onto the LLM-Wikitila stack and check the integration.
-Source of truth: https://github.com/Agantila/LLM-Wikitila (docs/ + skills/llm-wikitila/).
-
-STEP 0 — RECORD THE EXISTING STATE (inventory first, delete nothing):
-- Old search layer present? (sbs_search.py, second_brain_stack, .sbs/, SBS_ROOT/SBS_NUM_*)
-- Where is the existing index? (.sbs/index.db or .wikitila/index.db)
-- Is there graphify-out/graph.json? (do not overwrite, back up first)
-- Is there authority_register.json? Which entries, which authority_confirmed?
-- Which documentation refers to the old search layer (commands, paths, environment variables)?
-- Local changes in the tool clone? (git status, git log origin/main..HEAD)
-  Collect unpushed fixes before replacing anything and report them upstream — otherwise they are lost.
-  Two tool copies? → one, versioned. Platform: under Windows python or py -3.
-
-STEP 1 — MIGRATE:
-- git clone https://github.com/Agantila/LLM-Wikitila.git  (or ./install.sh <folder>).
-- Index location .wikitila/index.db; .wikitila/ in .gitignore. Archive/delete old .sbs/ only after asking.
-- Create wikitila.toml only with real deviations; replace SBS_* → WIKITILA_*.
-- graph.json stays under graphify-out/ and is only read at build — back it up before every build.
-- Graph present: wikitila_graph.py migrate-cache (reports old caches; --write rewrites them).
-
-STEP 2 — INDEX & VERIFICATION:
-- wikitila.py --root <folder> build   (rebuilds completely when the index format changed; status shows it beforehand)
-  Check the number “removed” in the build report: hidden folders are no longer in the index
-  since 0.5.0 — set [corpus] include_hidden if needed, or create the folder visibly.
-  The build report also names PDFs without installed pypdf and encrypted, damaged or textless Office files
-  („unextractable“) — install pypdf or repair the file, then build.
-- wikitila.py --root <folder> manifest
-- wikitila.py --root <folder> check    (exit 0 = current; exit 1 = drift → build again)
-- wikitila.py --root <folder> doctor   (no BEFUND)
-- Search samples: 5–10 real questions against known answers; coverage "question" for the unanswerable.
-
-STEP 3 — FOLLOW UP REFERENCES:
-- Switch documentation references to the old search layer to wikitila.py/--root/WIKITILA_*.
-- Check MASTER.md/overview, setup and operations docs, skill files; replace dead paths.
-- Change AGENTS.md/CLAUDE.md only with approval.
-
-STEP 4 — WRITE CONTRACT:
-- Frontmatter minimum as in the setup prompt: mandatory `title`/`description`
-  as flat lines, `description` in quotes (colon trap).
-  The index reads only title/description/status/superseded_by.
-- Anchor the convention in AGENTS.md/CLAUDE.md (with approval) — otherwise agents
-  never see the duty and new files are created without a schema.
-- Run wikitila.py lint --all as a target/actual report over the stock;
-  follow up violations by priority (mandatory fields/exceptions/workflow states in wikitila.toml, [lint]).
-- Add one case to the acceptance catalog whose answer is reachable only through description
-  or status.
-
-STEP 5 — ACCEPTANCE:
-- Take over or create a question catalog (JSONL, ~50 cases), then split it:
-  validate_catalog.py --split --out-dir <folder> (calibration and holdout).
-- python3 validate_catalog.py --root . --catalog <calibration> --explain
-  Targets belong to the vault (first measurement = baseline, gate with --min-r10/--min-mrr).
-- Answer gate rule only after measurement (--sweep-gate on the calibration part, confirm on the holdout).
-- Analyse missed cases (register, scope, dead paths) and follow up.
-
-REPORT AT THE END: what was migrated, tool (version, platform, doctor), index state, drift,
-measurements against the vault’s targets, open points.
-Rules: never evaluate/test on a real vault; delete old artifacts only with approval.
-```
 
 ## 1. Installation by an agent
 
@@ -242,24 +120,29 @@ python3 wikitila_graph.py run --backend openai --url https://api.provider.exampl
 
 ## 8. Entry block for the vault (ready to paste)
 
-Insert this block into `AGENTS.md` or `CLAUDE.md` of the target folder (only with the owner’s approval). It records for every session how to search and how to write — without it agents never see the conventions, and a vault loses search quality week by week.
+Insert this block into `AGENTS.md` or `CLAUDE.md` of the target folder (only with the owner’s approval; canonical source: [skills/llm-wikitila/references/vault-entry-block.md](../skills/llm-wikitila/references/vault-entry-block.md)). It records for every session how to search, write, verify, and enforce privacy — without it agents never see the conventions, and a vault loses search quality week by week.
 
 ```text
-LLM-Wikitila — search and write duty in this folder
+LLM-Wikitila — search, write, verification, and privacy contract in this folder
 - Search: python3 wikitila.py --root . search "question" -k 5 --json   (under Windows: python or py -3)
-  Before reliable answers: wikitila.py --root . check (exit 0 = current, exit 1 = build first).
-- Answer contract: back every statement with file, heading and original passage.
+  Before reliable answers: wikitila.py --root . check (exit 0 = current, exit 1 = build first; or search --refresh).
+- Answer contract: back every statement with file, heading, and original passage.
   Status: belegt · widersprüchlich · belegt_gueltigkeit_unbestaetigt · nicht_belegt
   (nicht_belegt means "not reliably evidenced", never "does not exist").
-  Do not trust belegt blindly: read unmatched_terms, top1_missing_terms and term_coverage;
+  Do not trust belegt blindly: read unmatched_terms, top1_missing_terms, and term_coverage;
   if a term is missing or the passage does not answer the question, explain the abstention yourself.
-  score is a rank value, not a confidence.
-- Writing: every new Markdown file starts with frontmatter: title and description as flat
-  lines, description in quotes (an unquoted colon breaks YAML); recommended status, type, tags.
-  After writing: wikitila.py --root . lint <file>.
-- A document is superseded: set superseded_by in the frontmatter to its successor.
-- Stock and graph figures (files, nodes, edges, communities) do not belong in this file —
-  they age with every run. Live: wikitila.py --root . status and graphify-out/GRAPH_REPORT.md.
+  score is an RRF rank value, not a confidence.
+- Write & intake gate: every new Markdown file starts with frontmatter (`title` and quoted `description`
+  as flat lines; recommended `status`, `type`, `tags`). Before adopting a new or edited note, run:
+  wikitila.py --root . preflight <file>   (checks lint + verify links/quotes/numbers + FTS5/register conflicts).
+- Maintenance & human queue: periodically run wikitila.py --root . verify --all and
+  wikitila.py --root . triage (expired stale_after, unconfirmed register proposals, conflicts, unreadable sources).
+  Only the human owner sets authority_confirmed: true.
+- Supersession: when a document is superseded, set `superseded_by` in frontmatter to its successor.
+- Cloud & privacy boundary: mark sensitive files with `cloud: deny` in frontmatter or add folders to
+  [privacy] local_only in wikitila.toml. Never pass --allow-cloud without explicit owner approval.
+- Stock and graph figures (files, nodes, edges, communities, catalog scores) do not belong in this file —
+  they age with every run. Retrieve live: wikitila.py --root . status and graphify-out/GRAPH_REPORT.md.
 - Never: write negative-test keywords into indexed docs; write auto-generated answers back as
-  new knowledge without review; commit .wikitila/ or graphify-out/.
+  new knowledge without human review; commit .wikitila/ or graphify-out/.
 ```

@@ -17,6 +17,7 @@ Eine SQLite-Datei: FTS5 (BM25), Link-Graph, Entitäten aus Graphify, optionale V
                                                 (--json: auf stdout nur das JSON-Objekt, Warnungen auf stderr;
                                                 check endet bei Drift mit Exit 1)
   wikitila.py init    [--root DIR] [--json]  Ziel-Ordner einrichten (idempotent): Config, Register, Index
+  wikitila.py inspect [--root DIR] [--sample-limit 500] [--json]  Nur-lesende Bestandsaufnahme (greenfield/second_brain_migration/wikitila_upgrade)
   wikitila.py doctor  [--deep] [--fix] [--lint] [--json]  Gesundheitsprüfung (Exit 1 bei Befund)
 
 Konfiguration: <root>/wikitila.toml (siehe config.example.toml).
@@ -2275,10 +2276,10 @@ def cmd_init(root: Path, a) -> dict:
         print(json.dumps({**erg, "hinweis": hinweis}, ensure_ascii=False, indent=1))
         return erg
     print(f"\nLLM-Wikitila ist eingerichtet in {root}. Nächste Schritte:")
-    print("  1. authority_register.json befüllen (kanonische Quellen je Thema, siehe docs/authority-register.de.md)")
+    print("  1. authority_register.json befüllen (kanonische Quellen je Thema, siehe docs/authority-register.en.md)")
     print(f"  2. Suche testen:        python wikitila.py --root {root} search \"Ihre Frage\" -k 5")
-    print(f"  3. Schreibseite prüfen: python wikitila.py --root {root} lint --all")
-    print("  4. optional der Wissensgraph (Ollama und Graphify, siehe docs/installation.de.md)")
+    print(f"  3. Schreibseite prüfen: python wikitila.py --root {root} preflight <datei>  |  verify --all  |  triage")
+    print("  4. optional der Wissensgraph (Ollama und Graphify, siehe docs/installation.en.md)")
     print(f"  5. Gesundheitsprüfung:  python wikitila.py --root {root} doctor")
     if hinweis:
         print("Hinweis:", hinweis)
@@ -2476,6 +2477,12 @@ def doctor_befunde(root: Path, cfg: dict, a) -> list[dict]:
         if verstoesse:
             add("hinweis", "LINT_VERSTOSSE", f"{verstoesse} Dateien verletzen den Schreib-Vertrag (Frontmatter).",
                 "`wikitila.py lint --all` zeigt welche; Pflichtfelder und Ausnahmen in [lint].")
+    # ADR-020: veralteten Vault-Eintrittsblock in AGENTS.md / CLAUDE.md melden (nur Hinweis, Exit 0)
+    _, eb_status = _entry_block_status(root)
+    if eb_status == "outdated":
+        add("hinweis", "ENTRY_BLOCK_VERALTET",
+            "Eintrittsblock in AGENTS.md/CLAUDE.md verweist auf wikitila.py, nennt aber nicht preflight, verify und triage.",
+            "Mit Owner-Freigabe auf die Vorlage in skills/llm-wikitila/references/vault-entry-block.md aktualisieren.")
     return bef
 
 
@@ -2525,6 +2532,348 @@ def cmd_doctor(root: Path, cfg: dict, a) -> bool:
     return n_befund > 0
 
 
+# ---------- Nur-lesende Bestandsaufnahme (ADR-020) ----------
+_INSPECT_DIR_GROUPS = {
+    "raw": {"raw", "sources", "quellen", "clips", "clippings"},
+    "archive": {"archive", "archiv", "old", "alt", "backup", "backups"},
+    "inbox": {"inbox", "eingang", "triage", "unsorted"},
+    "sensitive_candidates": {
+        "private", "privat", "finance", "finanzen", "hr", "legal",
+        "vertraege", "contracts", "steuer", "steuern", "tax",
+        "health", "gesundheit", "credentials", "secrets", "personal",
+    },
+}
+_INSPECT_SB_DIRS = {
+    "wiki", "notes", "notizen", "daily", "areas", "projects", "projekte",
+    "resources", "ressourcen", "templates", "vorlagen",
+} | _INSPECT_DIR_GROUPS["raw"] | _INSPECT_DIR_GROUPS["archive"] | _INSPECT_DIR_GROUPS["inbox"]
+
+
+def _entry_block_status(root: Path) -> tuple[list[str], str]:
+    """Prüft AGENTS.md und CLAUDE.md im Ziel-Ordner nur-lesend auf einen LLM-Wikitila-Eintrittsblock."""
+    gefunden: list[str] = []
+    text_teile: list[str] = []
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        p = root / name
+        if p.is_file() and inside_root(root, name):
+            gefunden.append(name)
+            try:
+                with open(p, "rb") as f:
+                    text_teile.append(f.read(65536).decode("utf-8", errors="ignore"))
+            except OSError:
+                pass
+    gesamt = "\n".join(text_teile).lower()
+    if "wikitila.py" not in gesamt and "llm-wikitila" not in gesamt:
+        return gefunden, "missing"
+    if all(tok in gesamt for tok in ("preflight", "verify", "triage")):
+        return gefunden, "current"
+    return gefunden, "outdated"
+
+
+def _graph_legacy_cache(root: Path) -> bool:
+    """Erkennt alte Graphify-Cache-Dateien (Backslash-Pfade oder file_type=concept) rein mit Stdlib."""
+    cdir = root / "graphify-out" / "cache"
+    if not cdir.is_dir():
+        return False
+    geprueft = 0
+    try:
+        for p in sorted(cdir.iterdir()):
+            if p.suffix.lower() != ".json" or not p.is_file():
+                continue
+            geprueft += 1
+            if geprueft > 20:
+                break
+            try:
+                data = json.loads(p.read_bytes()[:262144].decode("utf-8", errors="ignore"))
+            except (OSError, ValueError):
+                continue
+            nodes = data.get("nodes") if isinstance(data, dict) else None
+            if isinstance(nodes, list):
+                for n in nodes:
+                    if not isinstance(n, dict):
+                        continue
+                    if n.get("file_type") == "concept":
+                        return True
+                    sf = n.get("source_file")
+                    if isinstance(sf, str) and "\\" in sf:
+                        return True
+    except OSError:
+        return False
+    return False
+
+
+def inspect_ordner(root: Path, cfg: dict, sample_limit: int = 500) -> dict:
+    """Strikt nur-lesende Bestandsaufnahme (ADR-020): klassifiziert greenfield, second_brain_migration
+    oder wikitila_upgrade und liefert Inventar, Frontmatter-Sample und empfohlene Schritte."""
+    m_out = ausgabe_maskierung(cfg)
+    fts5_ok = True
+    try:
+        with contextlib.closing(sqlite3.connect(":memory:")) as c:
+            c.execute("create virtual table t using fts5(x)")
+    except sqlite3.Error:
+        fts5_ok = False
+
+    is_git = (root / ".git").exists()
+    cloud = next((n for n in CLOUD_LAUFWERKE if n in str(root).lower().replace("\\", "/")), None)
+    db_path = root / cfg["index"]["db"]
+    cfg_exists = (root / "wikitila.toml").is_file()
+    reg_rel = str((cfg.get("authority") or {}).get("register", "") or "").strip()
+    reg_exists = (bool(reg_rel) and (root / reg_rel).is_file()) or (root / "authority_register.json").is_file()
+    idx_exists = db_path.is_file()
+
+    # Register-Zustand (bereits durch load_cfg geladen)
+    reg = cfg.get("_authority") or {}
+    meta_map = reg.get("meta") or {}
+    today = datetime.now().strftime("%Y-%m-%d")
+    reg_entries = len(reg.get("entries") or [])
+    reg_confirmed = sum(1 for e in (reg.get("entries") or []) if isinstance(e, dict) and e.get("authority_confirmed"))
+    reg_stale = sum(1 for m in meta_map.values() if isinstance(m.get("stale_after"), str) and m["stale_after"] < today)
+    alias_felder = [f for f in (cfg.get("authority") or {}).get("alias_fields", DEFAULTS["authority"]["alias_fields"])
+                    if f in ALIAS_QUELLEN]
+    reg_note_unused = 0
+    if "note" not in alias_felder:
+        for m in meta_map.values():
+            ohne = (set(tokens(m.get("note") or "")) - set(m.get("alias_woerter") or ())
+                    - {w for g in m.get("alias_gruppen") or [] for w in g})
+            if ohne:
+                reg_note_unused += 1
+
+    # Index-Zustand (nur-lesend)
+    idx_fmt = None
+    fmt_current = False
+    opts_changed: dict[str, str] = {}
+    if idx_exists:
+        try:
+            c = connect(root, cfg, create=False)
+            with contextlib.closing(c):
+                idx_fmt = index_format(c)
+                fmt_current = idx_fmt == INDEX_FORMAT
+                opts_changed = {k: m_out(v) for k, v in optionen_geaendert(c, cfg).items()}
+        except sqlite3.Error:
+            idx_fmt = None
+            fmt_current = False
+
+    # .gitignore-Lücken bei Git-Repos
+    gi_missing: list[str] = []
+    if is_git:
+        gi = root / ".gitignore"
+        vorhanden = {z.strip() for z in gi.read_text(encoding="utf-8", errors="ignore").splitlines()} if gi.exists() else set()
+        for eintrag in (".wikitila/", "graphify-out/"):
+            if eintrag not in vorhanden:
+                gi_missing.append(eintrag)
+
+    graph_exists = (root / "graphify-out" / "graph.json").is_file()
+    graph_legacy = _graph_legacy_cache(root)
+
+    # Inventar + Second-Brain-Signale in einem Durchlauf
+    pats = load_ignore(root, cfg)
+    exts = tuple(e.lower() for e in cfg["corpus"]["include_ext"])
+    in_scope_by_ext: dict[str, int] = defaultdict(int)
+    hidden_dirs: set[str] = set()
+    legacy_office = 0
+    html_count = 0
+    notable_dirs: dict[str, list[str]] = {k: [] for k in _INSPECT_DIR_GROUPS}
+    sb_dir_hit = False
+    md_candidates: list[str] = []
+
+    for r, dirs, files in os.walk(root):
+        rr = os.path.relpath(r, root).replace(os.sep, "/")
+        rr = "" if rr == "." else rr
+        depth = 0 if not rr else rr.count("/") + 1
+        kept_dirs: list[str] = []
+        for d in sorted(dirs):
+            rel_d = f"{rr}/{d}" if rr else d
+            if d.startswith(".git") or d in ("node_modules", ".wikitila", "graphify-out"):
+                continue
+            if not versteckt_ok(d, cfg):
+                # Prüfen, ob versteckter Ordner indexierbare Dateien enthält (flach, ohne tieferen Walk)
+                if d not in (".obsidian",):
+                    try:
+                        if any(f.lower().endswith(exts) for f in os.listdir(Path(r) / d)):
+                            hidden_dirs.add(rel_d)
+                    except OSError:
+                        pass
+                continue
+            if ignored(rel_d, pats):
+                continue
+            dl = d.lower()
+            if depth <= 1:
+                for grp, names in _INSPECT_DIR_GROUPS.items():
+                    if dl in names:
+                        notable_dirs[grp].append(rel_d)
+                if dl in _INSPECT_SB_DIRS:
+                    sb_dir_hit = True
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
+        for n in sorted(files):
+            rel = f"{rr}/{n}" if rr else n
+            if not versteckt_ok(n, cfg) or ignored(rel, pats) or not inside_root(root, rel):
+                continue
+            ext = Path(n.lower()).suffix
+            if ext in exts:
+                in_scope_by_ext[ext] += 1
+                if ext == ".md":
+                    md_candidates.append(rel)
+            if ext in EX.LEGACY_OFFICE_EXTS:
+                legacy_office += 1
+            if ext in (".html", ".htm"):
+                html_count += 1
+
+    # Gekapptes Frontmatter-Sample (max sample_limit Dateien, je 4 KB Prefix)
+    req_fields = [str(f).lower() for f in (cfg.get("lint") or {}).get("require", DEFAULTS["lint"]["require"])]
+    scanned_md = with_fm = missing_req = 0
+    obs_status: set[str] = set()
+    obs_keys: set[str] = set()
+    for rel in md_candidates[:max(0, int(sample_limit))]:
+        p = root / rel
+        try:
+            with open(p, "rb") as f:
+                head = f.read(4096).decode("utf-8", errors="ignore")
+        except OSError:
+            continue
+        scanned_md += 1
+        m_fm, _ = frontmatter(head)
+        fm, _ = parse_doc(head)
+        if m_fm:
+            with_fm += 1
+            for k in fm:
+                obs_keys.add(m_out(k))
+            st = (fm.get("status") or "").strip()
+            if st:
+                obs_status.add(m_out(st))
+        if any(not (fm.get(k) or "").strip() for k in req_fields):
+            missing_req += 1
+
+    entry_files, entry_status = _entry_block_status(root)
+    obsidian = (root / ".obsidian").is_dir()
+    legacy_sbs = (root / ".sbs").is_dir() or (root / "sbs_search.py").is_file()
+    total_in_scope = sum(in_scope_by_ext.values())
+
+    if idx_exists or cfg_exists or reg_exists:
+        mode = "wikitila_upgrade"
+    elif legacy_sbs or obsidian or bool(entry_files) or sb_dir_hit or total_in_scope >= 5:
+        mode = "second_brain_migration"
+    else:
+        mode = "greenfield"
+
+    actions: list[dict[str, str]] = []
+    def act(code: str, priority: str, summary: str):
+        actions.append({"code": code, "priority": priority, "summary": m_out(summary)})
+
+    if not fts5_ok:
+        act("FIX_PYTHON_FTS5", "required", "Python/SQLite lacks FTS5; select a Python >= 3.11 interpreter with FTS5.")
+    if mode != "wikitila_upgrade":
+        act("INIT_WIKITILA", "required", "Run `wikitila.py --root <folder> init` after confirming scope and exclusions with the owner.")
+    if gi_missing:
+        act("ADD_GITIGNORE", "required", f"Add {', '.join(gi_missing)} to .gitignore (full-text index/graph cache must stay local).")
+    if idx_exists and not fmt_current:
+        act("REBUILD_INDEX_FORMAT", "required", f"Index format {idx_fmt or 'legacy'} -> {INDEX_FORMAT}: run `build` for one-time full rebuild.")
+    if opts_changed:
+        act("REBUILD_OPTIONS_CHANGED", "required", f"Index options changed ({', '.join(sorted(opts_changed))}): run `build` for full rebuild.")
+    if reg_note_unused:
+        act("MIGRATE_REGISTER_ALIASES", "ask_owner",
+            f"{reg_note_unused} register entries have words only in `note`; move needed search triggers to `aliases` (ADR-014).")
+    if reg_stale or (reg_entries > reg_confirmed):
+        act("RUN_TRIAGE", "ask_owner",
+            f"Run `triage`: {reg_stale} stale and {max(0, reg_entries - reg_confirmed)} unconfirmed authority register entries.")
+    if entry_status != "current":
+        act("UPDATE_ENTRY_BLOCK", "ask_owner",
+            f"Vault AGENTS.md/CLAUDE.md entry block is {entry_status}; anchor the v0.7.0+ write/search contract with owner approval.")
+    if legacy_sbs:
+        act("MIGRATE_LEGACY_SBS", "ask_owner", "Legacy `.sbs/` or `sbs_search.py` detected; migrate references to `wikitila.py` before archiving.")
+    if notable_dirs["raw"] or notable_dirs["archive"] or notable_dirs["inbox"]:
+        found_d = notable_dirs["raw"] + notable_dirs["archive"] + notable_dirs["inbox"]
+        act("REVIEW_RAW_ARCHIVE_SCOPE", "ask_owner",
+            f"Clarify scope for {', '.join(found_d[:6])}: exclude large raw/archive dumps via `.graphifyignore` or use an on-demand bridge.")
+    if notable_dirs["sensitive_candidates"]:
+        act("REVIEW_LOCAL_ONLY", "ask_owner",
+            f"Sensitive folder candidates ({', '.join(notable_dirs['sensitive_candidates'][:6])}): ask owner whether to add to `[privacy] local_only`.")
+    known_status = {str(v).lower() for v in (cfg.get("lint") or {}).get("status_values", DEFAULTS["lint"]["status_values"])}
+    unmapped_status = sorted(v for v in obs_status if v.lower() not in known_status)
+    if unmapped_status:
+        act("MAP_STATUS_VALUES", "ask_owner",
+            f"Observed frontmatter status values not in [lint] status_values: {', '.join(unmapped_status[:8])}; map instead of mass-renaming.")
+    if in_scope_by_ext.get(".pdf", 0) and not EX.pdf_verfuegbar():
+        act("INSTALL_PYPDF", "optional", f"{in_scope_by_ext['.pdf']} PDF file(s) found; install optional `pypdf` to index them.")
+    if graph_legacy:
+        act("MIGRATE_GRAPH_CACHE", "required", "Legacy graph cache detected (backslashes or file_type=concept); run `wikitila_graph.py migrate-cache --write`.")
+
+    return {
+        "mode": mode,
+        "root": m_out(str(root).replace("\\", "/")),
+        "platform": sys.platform,
+        "python": sys.version.split()[0],
+        "fts5_available": fts5_ok,
+        "pypdf_available": EX.pdf_verfuegbar(),
+        "is_git_repo": is_git,
+        "cloud_drive": cloud,
+        "wikitila": {
+            "config_exists": cfg_exists,
+            "register_exists": reg_exists,
+            "register_entries": reg_entries,
+            "register_confirmed": reg_confirmed,
+            "register_stale": reg_stale,
+            "register_note_unused_count": reg_note_unused,
+            "index_exists": idx_exists,
+            "index_format": idx_fmt,
+            "format_current": fmt_current,
+            "options_changed": opts_changed,
+            "gitignore_missing": gi_missing,
+            "graph_exists": graph_exists,
+            "graph_legacy_cache": graph_legacy,
+        },
+        "second_brain_signals": {
+            "obsidian": obsidian,
+            "legacy_sbs": legacy_sbs,
+            "entry_files": entry_files,
+            "entry_block_status": entry_status,
+            "notable_dirs": {k: sorted(v)[:20] for k, v in notable_dirs.items()},
+            "frontmatter_sample": {
+                "scanned_md": scanned_md,
+                "with_frontmatter": with_fm,
+                "missing_required": missing_req,
+                "observed_status_values": sorted(obs_status)[:30],
+                "observed_keys": sorted(obs_keys)[:30],
+            },
+        },
+        "inventory": {
+            "in_scope_by_ext": dict(sorted(in_scope_by_ext.items())),
+            "hidden_indexable_dirs": sorted(hidden_dirs)[:20],
+            "legacy_office_count": legacy_office,
+            "html_count": html_count,
+        },
+        "recommended_actions": actions,
+    }
+
+
+def cmd_inspect(root: Path, cfg: dict, a) -> bool:
+    """Nur-lesende Bestandsaufnahme (ADR-020): klassifiziert den Ziel-Ordner und nennt nächste Schritte."""
+    limit = getattr(a, "sample_limit", 500)
+    erg = inspect_ordner(root, cfg, sample_limit=limit)
+    if getattr(a, "json", False):
+        print(json.dumps(erg, ensure_ascii=False, indent=1))
+        return False
+    print(f"Inspect: {erg['root']}  [mode: {erg['mode']}]")
+    print(f"Runtime: Python {erg['python']} ({erg['platform']}), FTS5={'ok' if erg['fts5_available'] else 'FEHLT'}, "
+          f"pypdf={'ja' if erg['pypdf_available'] else 'nein'}, git={'ja' if erg['is_git_repo'] else 'nein'}"
+          + (f", cloud={erg['cloud_drive']}" if erg["cloud_drive"] else ""))
+    inv = erg["inventory"]
+    ext_txt = ", ".join(f"{k}:{v}" for k, v in inv["in_scope_by_ext"].items()) or "keine"
+    print(f"Inventory: {ext_txt}" + (f" (legacy office: {inv['legacy_office_count']})" if inv["legacy_office_count"] else "")
+          + (f" (html: {inv['html_count']})" if inv["html_count"] else ""))
+    sb = erg["second_brain_signals"]
+    fm = sb["frontmatter_sample"]
+    print(f"Second-Brain: obsidian={'ja' if sb['obsidian'] else 'nein'}, legacy_sbs={'ja' if sb['legacy_sbs'] else 'nein'}, "
+          f"entry_block={sb['entry_block_status']}, fm={fm['with_frontmatter']}/{fm['scanned_md']}")
+    if erg["recommended_actions"]:
+        print("Recommended actions:")
+        for ac in erg["recommended_actions"]:
+            print(f"  [{ac['priority']}] {ac['code']}: {ac['summary']}")
+    else:
+        print("Recommended actions: none")
+    return False
+
+
 def cmd_verify(root: Path, cfg: dict, a) -> bool:
     import wikitila_verify as VF
     return VF.cmd_verify(sys.modules[__name__], root, cfg, a)
@@ -2562,6 +2911,8 @@ def main():
         sp.add_parser(name).add_argument("--json", action="store_true")
     em = sp.add_parser("embed"); em.add_argument("--allow-cloud", action="store_true")
     i = sp.add_parser("init"); i.add_argument("--json", action="store_true")
+    ins = sp.add_parser("inspect"); ins.add_argument("--sample-limit", type=positive_int, default=500)
+    ins.add_argument("--json", action="store_true")
     d = sp.add_parser("doctor"); d.add_argument("--json", action="store_true"); d.add_argument("--deep", action="store_true")
     d.add_argument("--fix", action="store_true"); d.add_argument("--lint", action="store_true")
     s = sp.add_parser("search"); s.add_argument("query"); s.add_argument("-k", type=positive_int, default=5)
@@ -2590,6 +2941,7 @@ def main():
                     "check": lambda: cmd_check(root, cfg, a), "search": lambda: cmd_search(root, cfg, a),
                     "coverage": lambda: cmd_coverage(root, cfg, a), "eval": lambda: cmd_eval(root, cfg, a),
                     "lint": lambda: cmd_lint(root, cfg, a), "doctor": lambda: cmd_doctor(root, cfg, a),
+                    "inspect": lambda: cmd_inspect(root, cfg, a),
                     "verify": lambda: cmd_verify(root, cfg, a), "triage": lambda: cmd_triage(root, cfg, a),
                     "preflight": lambda: cmd_preflight(root, cfg, a)}
             rc = cmds[a.cmd]()
