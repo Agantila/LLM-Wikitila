@@ -87,7 +87,7 @@ type: decision | learning | pitfall | reference
 
 ## 6. Konventionen
 
-- Sprache: Code-Kommentare, Ausgaben und PM-Dokumente auf Deutsch. Nutzerdoku auf Deutsch **und** Englisch (`*.de.md`/`*.en.md`), beide synchron halten.
+- Sprache: **Englisch** ist die neue primäre Repository-Sprache ab 2026-12-02 (README, neue Doku, neue Diagramme, neue PM-Dokumente, Commits, Releases). Deutsch wird nur für bereits vorhandene deutsche Dateien (`README.de.md`, `docs/*.de.md`) synchron weitergepflegt; keine neuen rein deutschen Dokumente anlegen.
 - Status-Symbole in PM-Dateien: ✅ erledigt · 🟡 in Arbeit · ⏳ offen · ⚠️ Risiko.
 - Commits: `typ(bereich): kurz` (z. B. `fix(search): …`, `docs: …`, `pm: …`). Arbeit auf einem Branch, Merge per Pull Request. Committen und pushen nur auf ausdrücklichen Auftrag des Owners. Keine `Co-Authored-By`-Zeilen.
 - Versionen nach SemVer. Die Version steht in `wikitila.py` (`__version__`) und in `CHANGELOG.md`.

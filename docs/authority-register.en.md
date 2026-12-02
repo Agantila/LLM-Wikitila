@@ -12,7 +12,7 @@ The register answers **"which file is authoritative for this topic"** and **"is 
 | `authority` | `canonical` · `working` · `reference` | yes |
 | `owner` | human responsible | yes |
 | `verified_at` | last human confirmation (ISO date) | yes |
-| `stale_after` | review date for time-dependent facts | if time-dependent |
+| `stale_after` | review date for time-dependent facts (`YYYY-MM-DD`); once expired on top-1, `search` enforces `answer_status = "belegt_gueltigkeit_unbestaetigt"` (ADR-019) | if time-dependent |
 | `supersedes` | superseded files (list) | if any |
 | `superseded_by` | successor (path) | if any |
 | `status` | frontmatter `status` of the canonical file | informational |
@@ -70,7 +70,7 @@ The register is validated on load. Unreadable JSON, a missing `entries` list, en
 
 1. Before any reliable answer on a register topic, read the entry and use the `canonical` file as the source.
 2. Never present a superseded file as the current state.
-3. `stale_after` exceeded or `status: proposed` without confirmation → "evidence found, current validity not confirmed".
+3. `stale_after` exceeded or `status: proposed` without confirmation → `search` enforces `belegt_gueltigkeit_unbestaetigt` ("evidence found, current validity not confirmed"); never report as unconditionally valid.
 4. `authority_confirmed: false` → proposal, no canonical effect.
 5. Conflict found → name both values with sources and add a proposal to the register.
 
@@ -80,4 +80,4 @@ The register is validated on load. Unreadable JSON, a missing `entries` list, en
 2. **Propose:** add an entry with `authority_confirmed: false` and a `note` with evidence.
 3. **Confirm:** **only the human owner** sets `authority_confirmed: true`, fills `verified_at`, and decides `authority`, `canonical`, `supersedes`.
 4. **Resolve:** also update the file frontmatter (`supersedes`/`superseded_by`).
-5. **Review:** monthly, check all `stale_after` dates, present unconfirmed entries to the owner, remove dead `canonical` paths.
+5. **Review:** run `wikitila.py --root . triage` to list all expired `stale_after` dates, unconfirmed proposals, and open verification findings in one human decision queue; remove dead `canonical` paths.

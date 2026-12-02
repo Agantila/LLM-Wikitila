@@ -2,9 +2,9 @@
 
 LLM-Wikitila ist ein **lokaler, evidenzorientierter Hybrid**: deterministische Volltextsuche + Authority-/Freshness-Auflösung + optionaler Wissensgraph. Alle Komponenten laufen lokal, ohne Dienst und ohne Modell im Laufzeitpfad der Suche.
 
-![LLM-Wikitila Stack-Komposition](../diagrams/stack-komposition.png)
+![LLM-Wikitila v0.7.0 Architektur — deterministischer Kern, Schreib-Belegprüfung und Cloud-Grenze](../diagrams/architecture-overview.png)
 
-*Stack-Komposition: editierbare Quelle [diagrams/stack-komposition.excalidraw](../diagrams/stack-komposition.excalidraw) (excalidraw.com, Drag-and-Drop); Neu-Erzeugung mit [diagrams/generate_diagram.py](../diagrams/generate_diagram.py).*
+*Architektur-Übersicht: interaktives HTML [diagrams/architecture-overview.html](../diagrams/architecture-overview.html), Vektor-Export [diagrams/architecture-overview.svg](../diagrams/architecture-overview.svg).*
 
 ## Komponenten
 

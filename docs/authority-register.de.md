@@ -12,7 +12,7 @@ Das Register beantwortet **„welche Datei ist für dieses Thema maßgeblich“*
 | `authority` | `canonical` · `working` · `reference` | ja |
 | `owner` | menschlicher Verantwortlicher | ja |
 | `verified_at` | letzte menschliche Bestätigung (ISO-Datum) | ja |
-| `stale_after` | Review-Termin bei zeitabhängigen Fakten | bei Zeitabhängigkeit |
+| `stale_after` | Review-Termin bei zeitabhängigen Fakten (`JJJJ-MM-TT`); nach Ablauf auf Top-1 erzwingt `search` den Status `belegt_gueltigkeit_unbestaetigt` (ADR-019) | bei Zeitabhängigkeit |
 | `supersedes` | abgelöste Dateien (Liste) | falls vorhanden |
 | `superseded_by` | Nachfolger (Pfad) | falls vorhanden |
 | `status` | Frontmatter-`status` der kanonischen Datei | informativ |
@@ -70,7 +70,7 @@ Das Register wird beim Laden geprüft. Unlesbares JSON, eine fehlende `entries`-
 
 1. Vor jeder belastbaren Antwort zu einem Register-Thema den Eintrag lesen und die `canonical`-Datei als Quelle verwenden.
 2. Abgelöste Dateien nie als aktuellen Stand ausgeben.
-3. `stale_after` überschritten oder `status: proposed` ohne Bestätigung → „belegt, aktuelle Gültigkeit nicht bestätigt“.
+3. `stale_after` überschritten oder `status: proposed` ohne Bestätigung → `search` erzwingt `belegt_gueltigkeit_unbestaetigt` („belegt, aktuelle Gültigkeit nicht bestätigt“); nie als uneingeschränkt gültig ausgeben.
 4. `authority_confirmed: false` → Vorschlag, keine kanonische Wirkung.
 5. Widerspruch gefunden → beide Werte mit Quellen nennen und einen Vorschlag ins Register eintragen.
 
@@ -80,4 +80,4 @@ Das Register wird beim Laden geprüft. Unlesbares JSON, eine fehlende `entries`-
 2. **Vorschlagen:** Eintrag mit `authority_confirmed: false` anlegen, `note` mit Beleg.
 3. **Bestätigen:** **nur der menschliche Owner** setzt `authority_confirmed: true`, füllt `verified_at` und entscheidet über `authority`, `canonical`, `supersedes`.
 4. **Auflösen:** Ablösung zusätzlich im Frontmatter der Dateien (`supersedes`/`superseded_by`) nachziehen.
-5. **Review:** monatlich alle `stale_after`-Termine prüfen, unbestätigte Einträge dem Owner vorlegen, tote `canonical`-Pfade entfernen.
+5. **Review:** `wikitila.py --root . triage` bündelt alle abgelaufenen `stale_after`-Termine, unbestätigten Vorschläge und offenen Prüf-Befunde in einer menschlichen Entscheidungsliste; tote `canonical`-Pfade entfernen.

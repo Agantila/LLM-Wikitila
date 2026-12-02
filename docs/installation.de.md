@@ -4,7 +4,7 @@
 
 | Komponente | Anforderung | Benötigt für |
 |---|---|---|
-| Python | ≥ 3.11 (Standardbibliothek) | Suche + Office-Formate (`.md`/`.txt`/OOXML/ODF/CSV/TSV/RTF) — immer |
+| Python | ≥ 3.11 (Standardbibliothek) | Suche, Schreibprüfung (`verify`/`triage`/`preflight`) und `.md`/`.txt`/OOXML/ODF/CSV/TSV/RTF/Opt-in `.html` — immer |
 | SQLite FTS5 | in Python ≥ 3.11 enthalten | Suche — immer |
 | `pypdf` | `python3 -m pip install pypdf` (oder `pip install -e ".[pdf]"`, gepinnt in `requirements-optional.txt`) | `.pdf`-Textextraktion (optional, rein Python, BSD-Lizenz) |
 | Ollama | installiert und laufend | Wissensgraph (optional) |
@@ -102,12 +102,14 @@ Den so bereitgestellten Interpreter kann man `install.sh` und dem Wrapper mit `P
 ## Verifikation
 
 ```bash
-python3 wikitila.py --root . status      # Index-Stand
-python3 wikitila.py --root . manifest    # Coverage-Report (Scope, Ausschlüsse)
-python3 wikitila.py --root . check       # Index-/Quellstand-Abgleich (kein Drift? seit 0.5.0 Exit 1 bei Drift)
-python3 wikitila.py --root . doctor      # Gesundheitsprüfung: Index, Register, Graph, Scope (Exit 1 bei Befund)
+python3 wikitila.py --root . status             # Index-Stand
+python3 wikitila.py --root . manifest           # Coverage-Report (Scope, Ausschlüsse)
+python3 wikitila.py --root . check              # Index-/Quellstand-Abgleich (Exit 1 bei Drift)
+python3 wikitila.py --root . doctor             # Gesundheitsprüfung: Index, Register, Graph, Scope, Cloud-Endpunkte (Exit 1 bei Befund)
+python3 wikitila.py --root . verify --all       # Links, wörtliche Zitate und Zahlen gegen Originale prüfen
+python3 wikitila.py --root . triage             # Offene menschliche Entscheidungsliste (Register & Prüf-Befunde)
 python3 wikitila.py --root . coverage "Frage"   # Antwortabdeckung vorab (Coverage-Note)
-python3 -m unittest test_wikitila        # Selbsttests (synthetischer Korpus, ohne Netz)
+bash tools/gates.sh                             # Alle sechs Qualitäts-Gates (Unit-Tests, ruff, Demo-Build/-Katalog/-Lint, LC_ALL=C)
 ```
 
 ## Fehlerbehebung
