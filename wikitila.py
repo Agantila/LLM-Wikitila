@@ -2728,7 +2728,7 @@ def inspect_ordner(root: Path, cfg: dict, sample_limit: int = 500) -> dict:
         p = root / rel
         try:
             with open(p, "rb") as f:
-                head = f.read(4096).decode("utf-8", errors="ignore")
+                head = f.read(4096).decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
         except OSError:
             continue
         scanned_md += 1
