@@ -54,6 +54,11 @@ jobs:
       # Eine Gate-Datei: test_wikitila lädt die Graph-Tests aus test_wikitila_graph (Stubs, kein Graphify).
       - name: Unit-Tests
         run: python -W error::ResourceWarning -m unittest -v test_wikitila
+      # Gate 6 aus AGENTS.md §4: Ausgabe und Dateizugriffe dürfen nicht von einer UTF-8-Vorgabe abhängen
+      # (unter Windows gilt ohnehin die Systemcodepage; dort liefe der Schritt auf dieselbe Umgebung).
+      - name: Kodierung ohne UTF-8-Vorgabe (nur Linux)
+        if: runner.os == 'Linux'
+        run: env -u PYTHONIOENCODING PYTHONUTF8=0 PYTHONCOERCECLOCALE=0 LC_ALL=C python -W error::ResourceWarning -m unittest test_wikitila
       - name: Demo-Katalog validieren (Gate)
         run: |
           python wikitila.py --root examples/demo-corpus build
@@ -74,11 +79,13 @@ jobs:
           bash "$REPO/install.sh" . | tee "$TMP/install1.log"
           test -f .wikitila/index.db
           grep -qxF '.wikitila/' .gitignore
+          grep -qxF 'graphify-out/' .gitignore   # seit 0.7.0: Graph-Cache und Rohantworten nie committen
           grep -q '^Interpreter: ' "$TMP/install1.log"
           if [ "$RUNNER_OS" = "Linux" ]; then grep -Eq '^Interpreter: python3( |$)' "$TMP/install1.log"; fi
           python -c 'import json; assert json.load(open("authority_register.json", encoding="utf-8"))["entries"] == []'
           bash "$REPO/install.sh" .   # idempotent: zweiter Lauf ohne Fehler
           test "$(grep -cxF '.wikitila/' .gitignore)" = 1
+          test "$(grep -cxF 'graphify-out/' .gitignore)" = 1
 
           # 2. Store-Stub: ein `python3` vorne im PATH gibt nur eine Meldung aus und endet mit 9009
           #    (so verhält sich der Microsoft-Store-Alias unter Windows 11).

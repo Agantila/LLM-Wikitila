@@ -827,6 +827,8 @@ class TestHaertung(unittest.TestCase):
         r = subprocess.run(vc + [str(HERE / "golden_catalog.example.jsonl")], capture_output=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("GATE: bestanden", r.stdout)
+        self.assertIn("Katalog: 8 Fälle", r.stdout)
+        self.assertIn("7/8 wie erwartet", r.stdout)   # B-010: „Pinterest“ liefert mit Vorgabe `belegt` (ADR-005)
         bad = self.root / "bad.jsonl"
         bad.write_text('{"q":"Welche Farbe ist die Akzentfarbe der Marke?","kind":"positiv","expect":["doku/fehlt.md"]}\n',
                        encoding="utf-8")
@@ -1145,14 +1147,14 @@ JSON_KEYS = {   # Vertrag (AP 6 / ADR-013): additive Änderungen bewusst hier pf
     "build": {"format", "version", "full_rebuild", "files", "changed", "removed", "unreadable", "unextractable",
               "chunks", "link_edges", "entity_assignments", "seconds"},
     "status": {"version", "index_format", "format_current", "built", "files", "chunks", "link_edges",
-               "entity_assignments", "vectors", "hints", "graph"},
+               "entity_assignments", "vectors", "hints", "graph", "options_changed"},   # 0.7.0 (ADR-015)
     "search": {"results", "note", "warnings", "answer_status", "unmatched_terms", "top1_missing_terms",
                "term_coverage", "uncovered", "uncovered_hint", "trace", "bm25_top", "ms",
                "superseded_in_results", "resolved_by_authority"},
     "coverage": {"term_coverage", "uncovered", "uncovered_hint", "ms"},
     "lint --all": {"checked", "ok", "notes", "violations", "excluded", "unreadable", "files"},
     "check": {"drift", "index_exists", "format_outdated", "counts", "new_changed", "removed", "unreadable",
-              "unextractable"},   # 0.5.0 (ADR-007, ADR-013)
+              "unextractable", "options_changed"},   # 0.5.0 (ADR-007, ADR-013); 0.7.0: options_changed (ADR-015)
 }
 GRAPH_LEER = {"present": False, "documents": 0, "entity_edges": 0, "resolved_entity_edges": 0,   # ohne graph.json
               "only_index": 0, "only_graph": 0}
@@ -1197,6 +1199,7 @@ class TestJsonContract(unittest.TestCase):
         self.assertEqual((sr["superseded_in_results"], sr["resolved_by_authority"]), ([], False))   # keine Ablösung
         self.assertEqual(s["graph"], GRAPH_LEER)   # kein graph.json: Nullen, kein Hinweis
         self.assertFalse(any(h.startswith("Graph") for h in s["hints"]))
+        self.assertEqual((ck["options_changed"], s["options_changed"]), ([], []))   # direkt nach dem Build: Optionen gleich
 
     def test_build_json_entspricht_dem_textbericht(self):
         import sqlite3
@@ -1715,30 +1718,31 @@ class TestRelease050(unittest.TestCase):
     # ---------- ADR-008: Antwort-Tor-Regel ----------
 
     def test_antwort_tor_regel_ist_opt_in(self):
-        """Mit der Vorgabe ändert sich kein Antwortstatus (10 von 10 Negativ-Fällen im Partner-Vault waren
-        belegt, ADR-005 bleibt in Kraft). Mit abstain_min_len wird ein unbekannter Begriff bei geringer
-        Abdeckung zu nicht_belegt; die Ergebnisse bleiben sichtbar."""
+        """Mit der Vorgabe ändert die Regel keinen Antwortstatus (ADR-005 bleibt in Kraft). Mit abstain_min_len
+        wird ein unbekannter Begriff bei geringer Abdeckung zu nicht_belegt; die Ergebnisse bleiben sichtbar.
+        Seit 0.7.0 (ADR-014) trifft das Register „Zimbabwe“ nicht mehr per Teilstring: kein Treffer, nicht_belegt.
+        Den Regel-Fall trägt der Pinterest-Fall (lexikalischer Treffer, „pinterest“ unbekannt, Abdeckung 0,75)."""
         root = self.demo()
         cli("--root", str(root), "build")
         frage = ("--root", str(root), "search", "Was kostet das Produkt in Zimbabwe?", "--json")
         positiv = ("--root", str(root), "search", "Welche Farbe ist die Akzentfarbe der Marke?", "--json")
+        # Die Pinterest-Frage bleibt ASCII: Im Kodierungs-Gate sind keine Argumente mit Umlauten möglich (siehe TestBetrieb).
+        pinterest = ("--root", str(root), "search", "Welche Safe Zones gelten bei Pinterest Anzeigen?", "--json")
         r = cli(*frage)
         j = json.loads(r.stdout)
-        self.assertEqual((r.returncode, j["answer_status"], j["unmatched_terms"]), (0, "belegt", ["kostet", "produkt", "zimbabwe"]))
+        self.assertEqual((r.returncode, j["answer_status"], j["unmatched_terms"]), (0, "nicht_belegt", ["kostet", "produkt", "zimbabwe"]))
+        self.assertEqual((j["results"], j["trace"]["gate"]), ([], "keine Treffer"))
         self.assertEqual(json.loads(cli(*positiv).stdout)["answer_status"], "belegt")
+        self.assertEqual(json.loads(cli(*pinterest).stdout)["answer_status"], "belegt")
         (root / "wikitila.toml").write_text("[rank]\nabstain_min_len = 7\n", encoding="utf-8")
-        j = json.loads(cli(*frage).stdout)
+        self.assertEqual(json.loads(cli(*frage).stdout)["answer_status"], "nicht_belegt")
+        self.assertEqual(json.loads(cli(*positiv).stdout)["answer_status"], "belegt")
+        self.assertEqual(json.loads(cli(*pinterest).stdout)["answer_status"], "belegt")   # Abdeckung 0,75: die Regel greift nicht, der Agent entscheidet
+        (root / "wikitila.toml").write_text("[rank]\nabstain_min_len = 7\nabstain_max_coverage = 1.0\n", encoding="utf-8")
+        j = json.loads(cli(*pinterest).stdout)
         self.assertEqual(j["answer_status"], "nicht_belegt")
         self.assertIn("unbekannter Begriff im Index", j["trace"]["gate"])   # der erste unbekannte Begriff ab Mindestlänge
         self.assertTrue(j["results"])   # nicht_belegt heißt nicht „existiert nicht“: die Treffer bleiben sichtbar
-        self.assertEqual(json.loads(cli(*positiv).stdout)["answer_status"], "belegt")
-        # Nahe am Thema (Begriff unbekannt, Abdeckung 0,8): die Regel greift nicht, der Agent entscheidet.
-        # Die Frage bleibt ASCII: Im Kodierungs-Gate sind keine Argumente mit Umlauten möglich (siehe TestBetrieb).
-        j = json.loads(cli("--root", str(root), "search", "Welche Safe Zones gelten bei Pinterest Anzeigen?", "--json").stdout)
-        self.assertEqual(j["answer_status"], "belegt")
-        (root / "wikitila.toml").write_text("[rank]\nabstain_min_len = 7\nabstain_max_coverage = 1.0\n", encoding="utf-8")
-        j = json.loads(cli("--root", str(root), "search", "Welche Safe Zones gelten bei Pinterest Anzeigen?", "--json").stdout)
-        self.assertEqual(j["answer_status"], "nicht_belegt")
 
     # ---------- Indexdatei nur für den Eigentümer ----------
 
@@ -1775,16 +1779,33 @@ class TestRelease050(unittest.TestCase):
         j = json.loads(cli("--root", str(ziel), "init", "--json").stdout)
         self.assertFalse(j["gitignore_neu"])
         self.assertEqual((ziel / ".gitignore").read_text(encoding="utf-8").splitlines().count(".wikitila/"), 1)
+        zeilen = (ziel / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertEqual((zeilen.count(".wikitila/"), zeilen.count("graphify-out/")), (1, 1))   # B-067
+        # Bestandsordner (init vor 0.7.0): nur der Graph-Ordner fehlt — wird ergänzt, dann nicht mehr
+        (ziel / ".gitignore").write_text("node_modules/\n\n# LLM-Wikitila-Index (Volltext, nie committen)\n.wikitila/\n",
+                                         encoding="utf-8")
+        j = json.loads(cli("--root", str(ziel), "init", "--json").stdout)
+        self.assertTrue(j["gitignore_neu"])
+        zeilen = (ziel / ".gitignore").read_text(encoding="utf-8").splitlines()
+        self.assertEqual((zeilen[:3], zeilen.count(".wikitila/"), zeilen.count("graphify-out/")),
+                         (["node_modules/", "", "# LLM-Wikitila-Index (Volltext, nie committen)"], 1, 1))
+        self.assertFalse(json.loads(cli("--root", str(ziel), "init", "--json").stdout)["gitignore_neu"])
         r = cli("--root", str(ziel), "init")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Nächste Schritte", r.stdout)
 
     def test_init_ohne_vorlagendatei(self):
         """Installiertes Paket ohne config.example.toml: init schreibt die Konfiguration aus den Vorgaben.
-        Gültiges TOML, gleiche Schlüssel und Werte wie DEFAULTS."""
+        Gültiges TOML, gleiche Schlüssel und Werte wie DEFAULTS. Das Paket wird nachgestellt: die Skripte in
+        einem Ordner ohne Vorlage, gestartet wie eine Installation (ein Mock im Testprozess erreichte den
+        Subprozess bisher nicht, die Vorlage aus dem Repo wurde trotzdem kopiert)."""
         import tomllib
-        with mock.patch.object(W, "__file__", str(neues_verzeichnis(self) / "wikitila.py")):
-            r = cli("--root", str(self.root), "init", "--json")
+        pkg = neues_verzeichnis(self)
+        for name in ("wikitila.py", "wikitila_extract.py"):
+            shutil.copy(HERE / name, pkg / name)
+        e = {k: v for k, v in os.environ.items() if k not in ("WIKITILA_CONFIG", "WIKITILA_ROOT")}
+        r = subprocess.run([sys.executable, str(pkg / "wikitila.py"), "--root", str(self.root), "init", "--json"],
+                           capture_output=True, encoding="utf-8", env=e)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(json.loads(r.stdout)["config_neu"])
         self.assertEqual(tomllib.loads((self.root / "wikitila.toml").read_text(encoding="utf-8")), W.DEFAULTS)
@@ -1896,8 +1917,11 @@ class TestMessung050(unittest.TestCase):
 
     def test_json_und_text_zeigen_dieselben_zahlen(self):
         j = json.loads(self.messen("--json").stdout)
-        self.assertEqual(set(j), {"katalog", "index", "recall", "passagen", "coverage", "negativ", "antwortstatus"})
-        self.assertEqual((j["katalog"]["gesamt"], j["recall"]["r10"], j["recall"]["mrr"]), (7, 1.0, 1.0))
+        self.assertEqual(set(j), {"katalog", "index", "recall", "passagen", "coverage", "negativ", "antwortstatus",
+                                  "unbekannte_typen"})   # 0.7.0 (B-066): type außerhalb der dokumentierten Werte
+        self.assertEqual(j["unbekannte_typen"], [])
+        self.assertEqual((j["katalog"]["gesamt"], j["recall"]["r10"], j["recall"]["mrr"]), (8, 1.0, 1.0))
+        self.assertEqual((j["antwortstatus"]["gesamt"], j["antwortstatus"]["ok"]), (8, 7))   # B-010: ein Negativfall mit Treffer
         r = self.messen("--gate")
         self.assertIn("R@10 1.00", r.stdout)
         self.assertIn("GATE: bestanden", r.stdout)
@@ -1949,11 +1973,12 @@ class TestMessung050(unittest.TestCase):
     def test_sweep_trifft_dieselbe_entscheidung_wie_die_regel(self):
         """Der Sweep sagt voraus, was die Regel im Suchpfad tut: Für jede geprüfte Zelle von R1 stimmt die
         Abstention aus den Signalen mit einer echten Suche unter genau dieser Konfigulation überein.
-        Dazu: Länge 5 erzeugt am Demo-Korpus eine Fehl-Abstention, Länge 7 keine."""
+        Dazu: Länge 5 erzeugt am Demo-Korpus eine Fehl-Abstention, Länge 7 keine. Seit 0.7.0 (ADR-014) ist
+        von den zwei Negativfällen nur noch der Pinterest-Fall ohne Regel `belegt` („Zimbabwe“ hatte keinen Treffer mehr)."""
         j = json.loads(self.messen("--sweep-gate", "--json").stdout)["sweep"]
-        self.assertEqual((j["negativ_basis"], j["positiv"]), (2, 5))
+        self.assertEqual((j["negativ_basis"], j["positiv"]), (1, 6))   # 3 positiv + 3 authority (0.7.0: B-022-Fall)
         zelle = lambda L, C: next(z for z in j["R1"] if z["L"] == L and z["C"] == C)
-        self.assertEqual((zelle(5, 1.01)["neg"], zelle(5, 1.01)["fp"]), (2, 2))   # „farbe“ und „tutorial“ sind unbekannt
+        self.assertEqual((zelle(5, 1.01)["neg"], zelle(5, 1.01)["fp"]), (1, 2))   # „farbe“ und „tutorial“ sind unbekannt
         self.assertTrue(all(z["fp"] == 0 for z in j["R1"] if z["L"] == 7))
         gold = VC.load_catalog(self.katalog)
         with contextlib_closing(W.connect(self.root, W.load_cfg(self.root), create=False)) as c:
@@ -2011,7 +2036,7 @@ class TestMessung050(unittest.TestCase):
         je_art = lambda text, art: sum(1 for z in text.splitlines() if json.loads(z)["kind"] == art)
         self.assertEqual((je_art(a.read_text(encoding="utf-8"), "positiv"), je_art(a.read_text(encoding="utf-8"), "authority"),
                           je_art(a.read_text(encoding="utf-8"), "negativ")), (1, 1, 1))
-        self.assertEqual((je_art(kal, "positiv"), je_art(kal, "authority"), je_art(kal, "negativ")), (2, 1, 1))
+        self.assertEqual((je_art(kal, "positiv"), je_art(kal, "authority"), je_art(kal, "negativ")), (2, 2, 1))
         self.messen("--split", rc=2)   # ohne --out-dir
         self.messen("--split", "--out-dir", str(out[0]), "--holdout", "1.5", rc=2)
 
@@ -2247,6 +2272,599 @@ class TestOfficeIntegration(unittest.TestCase):
         self.assertNotIn("context", r1["passages"][1])
         self.assertTrue(r1["passages"][2].get("context"))
         self.assertEqual(r1["heading"], "Abschnitt 2")   # Primärtreffer bleibt heading/snippet
+
+
+class TestFix070(unittest.TestCase):
+    """Fix-Release 0.7.0 (Plan 2026-12-01-offene-punkte-0.7.0): Register-Alias mit Wort-Treffer (ADR-014),
+    Verarbeitungsoptionen und Chunking (ADR-015), mask_contacts (ADR-016), frontmatter_fields (ADR-017)
+    und die Wächtertests aus dem Projektgedächtnis. Alles synthetisch, ohne Netz."""
+
+    ALIAS_KORPUS = {
+        "doku/design_tokens.md": "---\ntitle: Design Tokens\ndescription: \"Farben, Abstände und Schrift der Marke\"\n"
+                                 "status: stable\n---\n# Design Tokens\n\n## Farben\n\nAkzentfarbe #00DBDA, "
+                                 "Fläche #111111, Text #FAFAFA.\n\n## Abstände\n\nRaster 8px, Sektionen 64px.\n\n"
+                                 "## Schrift\n\nDie Schrift ist Bai Jamjuree, Auszeichnung in Space Grotesk.\n",
+        "handbuch/onboarding.md": "---\ntitle: Onboarding\ndescription: \"Einstieg für neue Mitarbeitende im Handbuch\"\n"
+                                  "status: stable\n---\n# Onboarding\n\n## Erste Woche\n\nKonto, Zugriff, Werkzeuge, "
+                                  "Erstgespräch mit dem Team.\n\n## Werkzeuge\n\nDesign Tokens liegen im Handbuch unter Farben und Schrift.\n",
+        "doku/preise.md": "---\ntitle: Preise\ndescription: \"Gültige Preise des Sortiments\"\nstatus: stable\n---\n"
+                          "# Preise\n\n## Starter-Paket\n\nDer Preis des Starter-Pakets ist 549 EUR pro Monat.\n",
+    }
+
+    def alias_ordner(self, eintraege, toml=""):
+        """Korpus mit Register; liefert (root, cfg). Ohne Einträge bleibt die Registerdatei weg."""
+        root = neues_verzeichnis(self)
+        make(root, self.ALIAS_KORPUS)
+        if eintraege:
+            (root / "authority_register.json").write_text(
+                json.dumps({"entries": eintraege}, ensure_ascii=False), encoding="utf-8")
+        if toml:
+            (root / "wikitila.toml").write_text(toml, encoding="utf-8")
+        return root, W.load_cfg(root)
+
+    def suche(self, root, cfg, frage):
+        """(Ergebnis der Suche, offene Verbindung). Der Aufrufer schließt die Verbindung."""
+        c = W.connect(root, cfg, create=False)
+        return W.search(c, cfg, frage, 5), c
+
+    EINTRAG_NOTE = {"id": "design-tokens", "scope": "Design Tokens", "canonical": "doku/design_tokens.md",
+                    "authority": "canonical", "status": "accepted", "authority_confirmed": True,
+                    "note": "Vorschlag vom Agent geprueft am 2026-11-30; praufen vor Release, Stand Projekt-Vault"}
+
+    # ---------- ADR-014: Register-Alias ----------
+
+    def test_alias_kein_teilstring_und_kein_notiztext(self):
+        """Beleg aus dem Plan (V1/V2): Ein Wort nur aus `note` oder ein Teilstring eines `scope`-Worts hob die
+        kanonische Datei ohne jeden Texttreffer — aus `nicht_belegt` wurde `belegt`. Jetzt: kein Treffer."""
+        root, cfg = self.alias_ordner([
+            self.EINTRAG_NOTE,
+            {"id": "preise", "scope": "Preise der Produktlinie", "canonical": "doku/preise.md",
+             "authority": "canonical", "status": "accepted", "authority_confirmed": True, "note": ""},
+        ])
+        stille(W.cmd_build, root, cfg)
+        for frage in ("Was sollen wir vor einem Release praufen", "Rolle des Agent im Projekt", "proj",
+                      "Was kostet das Produkt in Zimbabwe?"):
+            with self.subTest(frage=frage):
+                res, c = self.suche(root, cfg, frage)
+                with contextlib_closing(c):
+                    self.assertEqual((res["answer_status"], res["results"]), ("nicht_belegt", []))
+                    self.assertNotIn("Register-Thema", " ".join(res["trace"]["authority"]))
+        # Ohne Register war das schon vorher `nicht_belegt`: das Register ändert die Antwort nicht mehr
+        root0, cfg0 = self.alias_ordner([])
+        stille(W.cmd_build, root0, cfg0)
+        res, c = self.suche(root0, cfg0, "Was kostet das Produkt in Zimbabwe?")
+        with contextlib_closing(c):
+            self.assertEqual(res["answer_status"], "nicht_belegt")
+
+    def test_alias_feld_und_wortgruppe(self):
+        """`id` und `scope` sind eine Wortmenge (mindestens ein Frage-Token), `aliases` sind Wortgruppen
+        (alle Wörter). Ein Wort trifft exakt, nicht als Teilstring."""
+        root, cfg = self.alias_ordner([dict(self.EINTRAG_NOTE, aliases=["Marke", "Bai Jamjuree Schrift"])])
+        stille(W.cmd_build, root, cfg)
+        thema = lambda res: "kanonisch (Thema im Register)" in res["results"][0]["why"]
+        res, c = self.suche(root, cfg, "Welche Schrift nutzt die Marke?")
+        with contextlib_closing(c):
+            self.assertEqual((res["results"][0]["path"], thema(res)), ("doku/design_tokens.md", True))   # „marke“ aus aliases
+        res, c = self.suche(root, cfg, "Bai Jamjuree Schrift Auszeichnung")
+        with contextlib_closing(c):
+            self.assertTrue(thema(res))   # Wortgruppe vollständig in der Frage
+        res, c = self.suche(root, cfg, "Bai Jamjuree")
+        with contextlib_closing(c):
+            self.assertFalse(thema(res))   # Wortgruppe unvollständig: kein Themen-Hebel, nur der Texttreffer
+        res, c = self.suche(root, cfg, "Markenartikel")
+        with contextlib_closing(c):
+            self.assertEqual(res["results"], [])   # „marke“ ist kein Teilstring-Treffer mehr
+        res, c = self.suche(root, cfg, "Wo liegen die Design Tokens?")
+        with contextlib_closing(c):
+            self.assertTrue(thema(res))   # Wort aus scope
+        # `id` wirkt mit: der stabile Schlüssel „design-tokens“ zerfällt in zwei Wörter
+        res, c = self.suche(root, cfg, "design")
+        with contextlib_closing(c):
+            self.assertTrue(thema(res))
+
+    def test_alias_altverhalten_nur_opt_in(self):
+        """Das Verhalten vor 0.7.0 (Teilstring über id, scope und note) bleibt für einen Release als Opt-in:
+        exakter Rückweg und Vergleichsbasis (E2). Mit `note` in alias_fields, aber Wort-Treffer, wirkt
+        nur ein ganzes Wort aus der Notiz."""
+        alt = '[authority]\nalias_match = "teilstring"\nalias_fields = ["id", "scope", "note"]\n'
+        root, cfg = self.alias_ordner([self.EINTRAG_NOTE], alt)
+        stille(W.cmd_build, root, cfg)
+        for frage in ("praufen", "proj"):
+            with self.subTest(frage=frage):
+                res, c = self.suche(root, cfg, frage)
+                with contextlib_closing(c):
+                    self.assertEqual(res["answer_status"], "belegt")
+                    self.assertEqual(res["results"][0]["path"], "doku/design_tokens.md")
+        root, cfg = self.alias_ordner([self.EINTRAG_NOTE], '[authority]\nalias_fields = ["id", "scope", "note"]\n')
+        stille(W.cmd_build, root, cfg)
+        res, c = self.suche(root, cfg, "praufen")
+        with contextlib_closing(c):
+            self.assertEqual(res["answer_status"], "belegt")   # ganzes Wort aus note, ausdrücklich eingeschaltet
+        res, c = self.suche(root, cfg, "proj")
+        with contextlib_closing(c):
+            self.assertEqual(res["answer_status"], "nicht_belegt")   # Teilstring bleibt aus
+
+    def test_check_cfg_alias_werte(self):
+        root, _ = self.alias_ordner([])
+        for toml, schluessel in (('[authority]\nalias_match = "gross"\n', "alias_match"),
+                                 ('[authority]\nalias_fields = ["note", "titel"]\n', "alias_fields")):
+            with self.subTest(schluessel=schluessel):
+                (root / "wikitila.toml").write_text(toml, encoding="utf-8")
+                r = cli("--root", str(root), "status")
+                self.assertEqual((r.returncode, "Traceback" in r.stderr), (2, False))
+                self.assertIn(f"authority.{schluessel}", r.stderr)
+
+    def test_doctor_hinweis_notiz_ohne_aliaswirkung(self):
+        """`doctor` sagt, wo `note` Wörter trägt, die seit 0.7.0 nicht mehr wirken (Hinweis, Exit 0) — und
+        schweigt, wenn `note` ausdrücklich eingeschaltet ist."""
+        root, cfg = self.alias_ordner([self.EINTRAG_NOTE])
+        stille(W.cmd_build, root, cfg)
+        r = cli_utf8("--root", str(root), "doctor", "--json")
+        befunde = json.loads(r.stdout)["findings"]
+        hinweis = [b for b in befunde if b["code"] == "REGISTER_NOTE_OHNE_WIRKUNG"]
+        self.assertEqual(len(hinweis), 1)
+        self.assertEqual(hinweis[0]["level"], "hinweis")
+        self.assertIn("praufen", hinweis[0]["message"])
+        self.assertNotIn("design", hinweis[0]["message"])   # Wörter mit Wirkung (scope) werden nicht genannt
+        self.assertNotIn(hinweis[0]["code"], [b["code"] for b in befunde if b["level"] == "befund"])
+        root, cfg = self.alias_ordner([self.EINTRAG_NOTE], '[authority]\nalias_fields = ["id", "scope", "note"]\n')
+        stille(W.cmd_build, root, cfg)
+        codes = [b["code"] for b in json.loads(cli_utf8("--root", str(root), "doctor", "--json").stdout)["findings"]]
+        self.assertNotIn("REGISTER_NOTE_OHNE_WIRKUNG", codes)
+
+    def test_trace_zeigt_alias_begriffe(self):
+        root, cfg = self.alias_ordner([dict(self.EINTRAG_NOTE, aliases=["Marke", "Bai Jamjuree Schrift"])])
+        stille(W.cmd_build, root, cfg)
+        res, c = self.suche(root, cfg, "Welche Schrift nutzt die Marke?")
+        with contextlib_closing(c):
+            self.assertEqual(res["trace"]["authority"], ["Register-Thema: design_tokens.md (Alias: marke)"])
+        res, c = self.suche(root, cfg, "Bai Jamjuree Schrift")
+        with contextlib_closing(c):
+            self.assertEqual(res["trace"]["authority"], ["Register-Thema: design_tokens.md (Alias: bai jamjuree schrift)"])
+
+    # ---------- ADR-015: Verarbeitungsoptionen, Chunking, Indexformat 5 ----------
+
+    CHUNK_KORPUS = {
+        # Elternüberschrift ohne Text (anders als der Titel: vor 0.7.0 gar nicht auffindbar), reine Kurzüberschrift am Ende
+        "doku/tiktok.md": "---\ntitle: Formate für Social Media\ndescription: \"Vorgaben für kurze Videos\"\nstatus: stable\n---\n"
+                          "# TikTok Specs\n\n## Safe Zones\n\nSafe Zones halten Abstand von der Bedienleiste: "
+                          "oben 130 px, unten 460 px, rechts 60 px.\n\n## Format\n\nHochformat 9:16, 1080 × 1920 Pixel, "
+                          "bis 60 Sekunden.\n\n## Quelle\n",
+        # Einleitung ohne Überschrift, reine Kurzüberschrift in der Mitte, Kurzabschnitt mit Überschrift am Ende
+        "doku/leitfaden.md": "Kurze Einleitung ohne Überschrift.\n\n## Abschnitt 1\n\nDieser Abschnitt erklärt den "
+                             "Begriff Quokka und seine Herkunft so ausführlich, dass er allein stehen kann. "
+                             "Quokkas leben in Westaustralien.\n\n## Hintergrund\n\n## Details\n\n"
+                             "Weitere Einzelheiten zu Quokka, Habitat und Größe folgen hier mit genug Text.\n\n## Ende\n\n"
+                             "Kurzer Schluss.\n",
+    }
+
+    def chunk_ordner(self, toml=""):
+        root = neues_verzeichnis(self)
+        make(root, self.CHUNK_KORPUS)
+        if toml:
+            (root / "wikitila.toml").write_text(toml, encoding="utf-8")
+        return root, W.load_cfg(root)
+
+    def kopf(self, root, cfg, frage):
+        """(heading, body) des ersten Treffers; der Aufrufer schließt nichts (Verbindung wird hier geschlossen)."""
+        res, c = self.suche(root, cfg, frage)
+        with contextlib_closing(c):
+            self.assertTrue(res["results"], frage)
+            return res["results"][0]["heading"], res["results"][0]["snippet"]
+
+    def test_kurzer_text_ohne_ueberschrift_wandert_in_den_nachbarchunk(self):
+        """V5: Zu kurzes entfällt nicht mehr. Einleitung, Elternüberschrift und reine Kurzüberschrift stehen im
+        Body des Nachbar-Chunks, dessen heading die eigene Überschrift bleibt; der Endrest hängt am letzten Chunk."""
+        root, cfg = self.chunk_ordner()
+        chunks = W.chunk_text(W.parse_doc(self.CHUNK_KORPUS["doku/leitfaden.md"])[1], 450, 40)
+        self.assertEqual([h for h, _ in chunks], ["Abschnitt 1", "Details", "Ende"])
+        self.assertEqual(chunks[0], ("Abschnitt 1", "Kurze Einleitung ohne Überschrift.\n\n## Abschnitt 1\n\n"
+                                                       "Dieser Abschnitt erklärt den Begriff Quokka und seine Herkunft so "
+                                                       "ausführlich, dass er allein stehen kann. Quokkas leben in Westaustralien."))
+        self.assertEqual(chunks[1][0], "Details")
+        self.assertTrue(chunks[1][1].startswith("## Hintergrund\n\n## Details\n\n"))   # head bleibt „Details“
+        self.assertEqual(chunks[2], ("Ende", "## Ende\n\nKurzer Schluss."))   # Kurzabschnitt mit Überschrift: eigener Chunk
+        chunks = W.chunk_text(W.parse_doc(self.CHUNK_KORPUS["doku/tiktok.md"])[1], 450, 40)
+        self.assertEqual([h for h, _ in chunks], ["Safe Zones", "Format"])
+        self.assertTrue(chunks[0][1].startswith("# TikTok Specs\n\n## Safe Zones\n\n"))
+        self.assertTrue(chunks[1][1].endswith("\n\n## Quelle"))   # Endrest am letzten Chunk
+        # Kurzabschnitt mit Überschrift: eigener Chunk. Nur Kurzes: ein Chunk mit leerem head; nichts: leer
+        # (build nimmt den Titel als Rückfall)
+        self.assertEqual(W.chunk_text("# Nur Überschrift\n\nKurz.", 450, 40),
+                         [("Nur Überschrift", "# Nur Überschrift\n\nKurz.")])
+        self.assertEqual(W.chunk_text("Kurz.", 450, 40), [("", "Kurz.")])
+        self.assertEqual(W.chunk_text("## A\n\n## B\n", 450, 40), [("", "## A\n\n## B")])
+        self.assertEqual(W.chunk_text("  \n", 450, 40), [])
+        # Über die Suche auffindbar, heading wie beschrieben
+        stille(W.cmd_build, root, cfg)
+        for frage, heading in (("Einleitung", "Abschnitt 1"), ("TikTok Specs", "Safe Zones"), ("Hintergrund", "Details"),
+                               ("Quelle", "Format"), ("Schluss", "Ende")):
+            with self.subTest(frage=frage):
+                self.assertEqual(self.kopf(root, cfg, frage)[0], heading)
+        self.assertIn("Kurze Einleitung ohne Überschrift", self.kopf(root, cfg, "Einleitung")[1])
+        self.assertEqual(self.kopf(root, cfg, "9:16")[0], "Format")   # bestehende Abschnitte: heading unverändert
+
+    def test_index_optionen_aenderung_erzwingt_neubau(self):
+        """V4: Eine geänderte Index-Option erreichte unveränderte Dateien nie. Jetzt: check, status und doctor
+        melden den Wechsel, build baut vollständig neu und speichert den Fingerabdruck."""
+        root, cfg = self.chunk_ordner()
+        _, _, err = stille(W.cmd_build, root, cfg)
+        self.assertNotIn("Vollneubau", err)   # erster Build: nichts zu verwerfen
+        with contextlib_closing(W.connect(root, cfg, create=False)) as c:
+            n0 = c.execute("select count(*) from t").fetchone()[0]
+            self.assertEqual(W.gespeicherte_optionen(c), W.verarbeitungsoptionen(cfg))
+        self.assertIn("index.frontmatter_fields", W.verarbeitungsoptionen(cfg))
+        (root / "wikitila.toml").write_text("[index]\nmax_chunk_chars = 120\n", encoding="utf-8")
+        cfg2 = W.load_cfg(root)
+        ck = json.loads(cli_utf8("--root", str(root), "check", "--json").stdout)
+        self.assertEqual((ck["drift"], ck["options_changed"]), (True, ["index.max_chunk_chars"]))
+        r = cli_utf8("--root", str(root), "check")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Index-Optionen geändert (index.max_chunk_chars: 450 → 120) — `build` baut den Index vollständig neu.", r.stdout)
+        st = json.loads(cli_utf8("--root", str(root), "status", "--json").stdout)
+        self.assertEqual(st["options_changed"], ["index.max_chunk_chars"])
+        self.assertIn("Index-Optionen weichen ab (index.max_chunk_chars: 450 → 120) — `build` baut ihn vollständig neu",
+                      st["hints"])
+        r = cli_utf8("--root", str(root), "status")
+        self.assertIn("Hinweis: Index-Optionen weichen ab (index.max_chunk_chars: 450 → 120)", r.stdout)
+        j = json.loads(cli_utf8("--root", str(root), "doctor", "--json").stdout)
+        befund = [b for b in j["findings"] if b["code"] == "INDEX_OPTIONEN"]
+        self.assertEqual([b["level"] for b in befund], ["befund"])
+        self.assertIn("(index.max_chunk_chars: 450 → 120)", befund[0]["message"])
+        _, out, err = stille(W.cmd_build, root, cfg2, argparse.Namespace(json=True))
+        self.assertEqual((json.loads(out)["full_rebuild"], json.loads(out)["changed"]), (True, 2))
+        self.assertIn("Index-Optionen geändert (index.max_chunk_chars: 450 → 120): Vollneubau", err)
+        with contextlib_closing(W.connect(root, cfg2, create=False)) as c:
+            self.assertNotEqual(c.execute("select count(*) from t").fetchone()[0], n0)   # Chunk-Zahl ändert sich
+            self.assertEqual(W.gespeicherte_optionen(c)["index.max_chunk_chars"], 120)
+        ck = json.loads(cli_utf8("--root", str(root), "check", "--json").stdout)
+        self.assertEqual((ck["drift"], ck["options_changed"]), (False, []))
+        codes = [b["code"] for b in json.loads(cli_utf8("--root", str(root), "doctor", "--json").stdout)["findings"]]
+        self.assertNotIn("INDEX_OPTIONEN", codes)
+        _, out, err = stille(W.cmd_build, root, cfg2)
+        self.assertIn("0 neu/geändert", out)   # danach wieder inkrementell
+        self.assertNotIn("Vollneubau", err)
+        # Zurück auf die Vorgabe ist ein Wechsel; doctor --fix baut neu
+        (root / "wikitila.toml").unlink()
+        cfg3 = W.load_cfg(root)
+        j = json.loads(cli_utf8("--root", str(root), "doctor", "--fix", "--json").stdout)
+        self.assertEqual((j["ok"], j["fix"]["art"]), (True, "Vollneubau"))
+        self.assertEqual(json.loads(cli_utf8("--root", str(root), "check", "--json").stdout)["drift"], False)
+        # Fingerabdruck fehlt bei aktuellem Format (nicht einzuordnen): gilt als abweichend
+        with contextlib_closing(W.connect(root, cfg3)) as c:
+            c.execute("delete from meta where k='processing'"); c.commit()
+        _, out, err = stille(W.cmd_build, root, cfg3)
+        self.assertIn("Index-Optionen geändert (index.max_chunk_chars: – → 450", err)
+        self.assertIn("2 neu/geändert", out)
+
+    def test_indexformat_5_erzwingt_vollneubau(self):
+        """Index vor 0.7.0 (Format 4, ohne Fingerabdruck): Formatsprung deckt den Neubau ab, ohne options_changed;
+        danach liegt der Fingerabdruck vor und check ist ruhig."""
+        self.assertEqual(W.INDEX_FORMAT, "5")
+        root, cfg = self.chunk_ordner()
+        stille(W.cmd_build, root, cfg)
+        with contextlib_closing(W.connect(root, cfg)) as c:
+            c.execute("update meta set v='4' where k='format'"); c.execute("delete from meta where k='processing'")
+            c.execute("delete from t where rowid = (select max(rowid) from t)"); c.commit()
+        ck = json.loads(cli_utf8("--root", str(root), "check", "--json").stdout)
+        self.assertEqual((ck["drift"], ck["format_outdated"], ck["options_changed"]), (True, True, []))
+        _, out, err = stille(W.cmd_build, root, cfg)
+        self.assertIn("Indexformat 4 → 5: Vollneubau", err)
+        self.assertIn("2 neu/geändert", out)
+        with contextlib_closing(W.connect(root, cfg, create=False)) as c:
+            self.assertEqual(W.gespeicherte_optionen(c), W.verarbeitungsoptionen(cfg))
+        ck = json.loads(cli_utf8("--root", str(root), "check", "--json").stdout)
+        self.assertEqual((ck["drift"], ck["options_changed"]), (False, []))
+
+    # ---------- ADR-017: frontmatter_fields (Opt-in) ----------
+
+    def test_frontmatter_fields_opt_in(self):
+        korpus = {"doku/quokka.md": "---\ntitle: Quokka\ndescription: \"Das Beuteltier von Rottnest Island\"\nstatus: stable\n"
+                  "tags: beuteltier, rottnest\ntype: lexikon\n---\n# Quokka\n\nDas Quokka ist ein kleines Beuteltier "
+                  "und lebt im Südwesten Australiens, vor allem auf Rottnest Island.\n"}
+        root = neues_verzeichnis(self)
+        make(root, korpus)
+        cfg = W.load_cfg(root)
+        stille(W.cmd_build, root, cfg)
+        res, c = self.suche(root, cfg, "lexikon")
+        with contextlib_closing(c):
+            self.assertEqual(res["answer_status"], "nicht_belegt")   # Vorgabe: type wirkt nicht
+        (root / "wikitila.toml").write_text('[index]\nfrontmatter_fields = ["tags", "type"]\n', encoding="utf-8")
+        cfg2 = W.load_cfg(root)
+        ck = json.loads(cli_utf8("--root", str(root), "check", "--json").stdout)
+        self.assertEqual(ck["options_changed"], ["index.frontmatter_fields"])
+        _, out, err = stille(W.cmd_build, root, cfg2)
+        self.assertIn('Index-Optionen geändert (index.frontmatter_fields: [] → ["tags", "type"]): Vollneubau', err)
+        self.assertIn("1 neu/geändert", out)
+        res, c = self.suche(root, cfg2, "lexikon")
+        with contextlib_closing(c):
+            self.assertEqual([r["path"] for r in res["results"]], ["doku/quokka.md"])
+            self.assertEqual(res["answer_status"], "belegt")
+        self.assertEqual(json.loads(cli_utf8("--root", str(root), "check", "--json").stdout)["options_changed"], [])
+        # Office-Dateien haben kein Frontmatter: leer, kein Fehler
+        with contextlib_closing(W.connect(root, cfg2, create=False)) as c:
+            self.assertIn("beuteltier, rottnest lexikon", c.execute("select title from t").fetchone()[0])
+        for toml in ('[index]\nfrontmatter_fields = ["tags:"]\n', '[index]\nfrontmatter_fields = ["ein Feld"]\n'):
+            with self.subTest(toml=toml):
+                (root / "wikitila.toml").write_text(toml, encoding="utf-8")
+                r = cli("--root", str(root), "status")
+                self.assertEqual((r.returncode, "Traceback" in r.stderr), (2, False))
+                self.assertIn("index.frontmatter_fields", r.stderr)
+
+    # ---------- ADR-016: mask_contacts (Opt-in) ----------
+
+    KONTAKT_NEGATIV = ("2026-11-30", "30.11.2026", "11/30/2026", "549/899/1.199", "1080 × 1920", "3.11.14", "#00DBDA",
+                       "20261130", "10 Prozent", "52,50 Euro", "30-11-2026", "2019 - 2024", "1-800-555-0199",
+                       "DE00 3704 0044 0532 0130 00", "192.168.0.1", "Seite 12/15")
+    KONTAKT_POSITIV = ("+49 30 123456-78", "0176 1234567", "(030) 123 4567", "+1 (415) 555-0132", "name@example.com",
+                       "DE89 3704 0044 0532 0130 00", "max.mustermann@firma.example.co.uk", "030/123 4567",
+                       "+4930123456789", "CH93 0076 2011 6238 5295 7")
+
+    def test_mask_contacts_keine_fehlalarme(self):
+        """Abnahmeliste aus dem Plan plus Jahresbereich, Datumsvariante, US-Nummer ohne 0/+, IBAN mit falscher
+        Prüfziffer: alles bleibt stehen."""
+        for t in self.KONTAKT_NEGATIV:
+            with self.subTest(text=t):
+                self.assertEqual(W.mask_kontakte(f"Preise {t} netto"), f"Preise {t} netto")
+        satz = "Preise 549/899/1.199 Euro, gültig ab 2026-11-30 (1080 × 1920, Version 3.11.14, Farbe #00DBDA)."
+        self.assertEqual(W.mask_kontakte(satz), satz)
+
+    def test_mask_contacts_trifft_kontaktdaten(self):
+        for t in self.KONTAKT_POSITIV:
+            with self.subTest(text=t):
+                self.assertEqual(W.mask_kontakte(f"Kontakt: {t}, Ende."), "Kontakt: [maskiert], Ende.")
+        self.assertEqual(W.mask_kontakte("DE89 3704 0044 0532 0130 00 statt DE00 3704 0044 0532 0130 00"),
+                         "[maskiert] statt DE00 3704 0044 0532 0130 00")
+        self.assertEqual(W.mask_kontakte("Mail an name@example.com, Tel. (030) 123 4567."),
+                         "Mail an [maskiert], Tel. [maskiert].")
+
+    def test_mask_contacts_opt_in_teilt_nicht_zur_vorgabe(self):
+        korpus = {"doku/kontakt.md": "---\ntitle: Ansprechpartner\ndescription: \"Wer bei Fragen hilft\"\nstatus: stable\n---\n"
+                  "# Ansprechpartner\n\n## Hotline\n\nFragen an die Hotline unter +49 30 123456-78 oder per Mail "
+                  "an name@example.com; IBAN DE89 3704 0044 0532 0130 00 für Rechnungen.\n"}
+        root = neues_verzeichnis(self)
+        make(root, korpus)
+        cfg = W.load_cfg(root)
+        stille(W.cmd_build, root, cfg)
+        r = cli_utf8("--root", str(root), "search", "Hotline Fragen", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("+49 30 123456-78", r.stdout)   # Vorgabe: Kontaktdaten stehen in der Fundstelle
+        self.assertIn("name@example.com", r.stdout)
+        (root / "wikitila.toml").write_text('[privacy]\nmask_contacts = true\n', encoding="utf-8")
+        for args in (("search", "Hotline Fragen", "--json"), ("search", "Hotline Fragen")):
+            with self.subTest(args=args):
+                r = cli_utf8("--root", str(root), *args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                for geheim in ("123456-78", "@example.com", "3704 0044", "DE89"):
+                    self.assertNotIn(geheim, r.stdout)
+                self.assertEqual(r.stdout.count("[maskiert]") >= 3, True)
+        # Der Index bleibt unmaskiert: die Nummer findet die Datei, die Ausgabe verstellt sie. Die Term-Diagnose
+        # prüft gegen den unmaskierten Text: Die Nummer steht im Treffer, auch wenn die Fundstelle sie nicht zeigt.
+        r = cli_utf8("--root", str(root), "search", "123456", "--json")
+        j = json.loads(r.stdout)
+        self.assertEqual(j["results"][0]["path"], "doku/kontakt.md")
+        self.assertNotIn("123456", json.dumps(j["results"]))
+        self.assertEqual((j["top1_missing_terms"], j["warnings"]), ([], []))
+        self.assertEqual(j["trace"]["query_tokens"], ["123456"])   # die eigene Frage wird zurückgemeldet
+        # Unabhängig von mask_secrets; beide aus: nichts maskiert
+        for toml, (mail, nummer) in (('[privacy]\nmask_secrets = false\nmask_contacts = true\n', (False, False)),
+                                     ('[privacy]\nmask_secrets = false\nmask_contacts = false\n', (True, True))):
+            with self.subTest(toml=toml):
+                (root / "wikitila.toml").write_text(toml, encoding="utf-8")
+                out = cli_utf8("--root", str(root), "search", "Hotline Fragen", "--json").stdout
+                self.assertEqual("name@example.com" in out, mail)
+                self.assertEqual("123456-78" in out, nummer)
+        # Die Schlüssel stehen in der Beispielkonfiguration (sonst kopiert init sie nicht)
+        beispiel = (HERE / "config.example.toml").read_text(encoding="utf-8")
+        self.assertIn("mask_contacts = false", beispiel)
+        self.assertIn("frontmatter_fields = []", beispiel)
+
+
+class TestWaechter070(unittest.TestCase):
+    """Wächtertests (B-065/B-066, Plan 2026-12-01-offene-punkte-0.7.0, AP 3): Regeln aus dem Projektgedächtnis,
+    die bislang nur als Merksatz galten, hier mechanisch. Jeder Test fällt absichtlich an, wenn jemand die Regel
+    bricht — die Meldung nennt den nächsten Schritt. Alles synthetisch, der Demo-Korpus wird kopiert."""
+
+    # Kennwörter der Negativfälle: die Fremdwörter, die die Abstention tragen (Memory `negativ-stichwoerter-nicht-indexieren`)
+    NEGATIV_KENNWORTER = {
+        "Welche Safe Zones gelten für Pinterest Anzeigen?": ["pinterest"],
+        "Was kostet das Produkt in Zimbabwe?": ["zimbabwe", "produkt"],
+    }
+    SECRET_A = "sk-abcdefghijklmnopqrstuvwxyz123456"
+    SECRET_B = "AKIAIOSFODNN7EXAMPLE"
+    SECRET_C = "ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4"
+    SECRET_D = "geheim12345678"
+    MARKER = ("abcdefghijklmnopqrstuvwxyz123456", "IOSFODNN7EXAMPLE", "a1B2c3D4e5F6", "geheim12345678")   # ohne Präfix
+    MASK_KORPUS = {
+        "doku/secret.md": "---\ntitle: Zugang " + SECRET_A + "\ndescription: \"Schlüssel " + SECRET_B
+                          + " für den Dienst\"\nstatus: stable\n---\n"
+                          + SECRET_C + " liegt in der ersten Zeile ohne Überschrift.\n\n"
+                          + "## Token: " + SECRET_D + "\n\n"
+                          + "Der Dienst ist nur intern erreichbar. Auskunft gibt die Hotline, "
+                          + "das Passwort: " + SECRET_D + " gilt bis Jahresende, der Schlüssel " + SECRET_A + " danach.\n",
+    }
+    FINGERABDRUCK_KORPUS = {
+        "a/erster.md": "---\ntitle: Erster\ndescription: \"Beschreibung des ersten Dokuments\"\nstatus: stable\n---\n"
+                       "# Erster\n\nEinleitung ohne Überschrift, aber kurz.\n\n## Alpha\n\n"
+                       "Text im Abschnitt Alpha mit genug Zeichen, um allein zu stehen und gefunden zu werden.\n\n"
+                       "## Bravo\n\nZweiter Abschnitt mit einer Zeile.\n\n"
+                       + "Ein sehr langer Absatz ohne Leerzeile folgt jetzt. " * 20 + "\n",
+        "b/zweiter.md": "---\ntitle: Zweiter\ndescription: \"Zweites Dokument\"\nstatus: draft\n"
+                        "superseded_by: a/erster.md\n---\n# Zweiter\n\n## Hintergrund\n\n## Details\n\n"
+                        "Details zum zweiten Dokument, lang genug zum Stehen.\n",
+        "c/freitext.txt": "Freitext ohne Überschrift und ohne Frontmatter, aber mit genug Zeichen für einen Chunk.\n",
+        "c/tabelle.csv": "Name;Wert\nAlpha;1\nBravo;2\n",
+    }
+    # SHA-256 über (path, title, head, body) aller Zeilen von FINGERABDRUCK_KORPUS mit Vorgabekonfiguration (Format 5).
+    # Ändert sich die Indexausgabe absichtlich: INDEX_FORMAT erhöhen (ADR-006), Konstante neu setzen.
+    FINGERABDRUCK = "2dee02554c248d71290d60d725e8cf7321299476355192614c86a167d4ccb968"
+
+    def demo(self):
+        root = neues_verzeichnis(self) / "demo"
+        shutil.copytree(HERE / "examples/demo-corpus", root, ignore=shutil.ignore_patterns(".wikitila"))
+        return root
+
+    def index_zeilen(self, root, cfg):
+        c = W.connect(root, cfg, create=False)
+        with contextlib_closing(c):
+            return [" ".join(str(x) for x in r).lower() for r in c.execute("select title, head, body, path from t")]
+
+    def test_negativstichwoerter_nicht_im_demo_korpus(self):
+        """Sticht ein Kennwort eines Negativfalls im Demo-Korpus, gilt es als vorhanden, `unmatched_terms`
+        meldet es nicht mehr und der Fall verliert seine Abstention (V12)."""
+        fälle = VC.load_catalog(str(HERE / "golden_catalog.example.jsonl"))
+        negative = {g["q"]: W.tokens(g["q"]) for g in fälle if g["kind"] == "negativ"}
+        self.assertEqual(set(negative), set(self.NEGATIV_KENNWORTER))   # neuer Negativfall: Kennwort pflegen
+        root = self.demo()
+        self.assertEqual(cli("--root", str(root), "build").returncode, 0)
+        cfg = W.load_cfg(root)
+        texte = [p.read_text(encoding="utf-8").lower() for p in root.rglob("*.md")]
+        zeilen = self.index_zeilen(root, cfg)
+        for frage, wörter in self.NEGATIV_KENNWORTER.items():
+            for w in wörter:
+                with self.subTest(wort=w):
+                    self.assertIn(w, negative[frage])   # Kennwort ist ein Fragewort
+                    muster = rf"(?<!\w){re.escape(w)}(?!\w)"
+                    self.assertFalse(any(re.search(muster, t) for t in texte),
+                                     f"„{w}“ steht im Demo-Korpus — der Negativfall „{frage}“ verliert seine Abstention")
+                    self.assertFalse(any(re.search(muster, z) for z in zeilen), f"„{w}“ steht im Index des Demo-Korpus")
+
+    def test_katalogfall_status_nur_ueber_frontmatter(self):
+        """B-022: „Welche Preisfassung ist superseded?“ ist nur dann ein Fall für das Frontmatter, wenn das
+        Kennwort nirgends im Fließtext steht und nur die status-Zeile es trägt."""
+        root = self.demo()
+        da = []
+        for p in sorted(root.rglob("*.md")):
+            fm, body = W.parse_doc(p.read_text(encoding="utf-8"))
+            self.assertNotRegex(body.lower(), r"(?<!\w)superseded(?!\w)",
+                                f"{p.name}: „superseded“ im Fließtext — der Katalogfall wäre kein Frontmatter-Fall mehr")
+            if fm.get("status") == "superseded":
+                da.append(p.name)
+        self.assertEqual(da, ["preise_alt.md"])
+        self.assertEqual(cli("--root", str(root), "build").returncode, 0)
+        cfg = W.load_cfg(root)
+        c = W.connect(root, cfg, create=False)
+        with contextlib_closing(c):
+            res = W.search(c, cfg, "Welche Preisfassung ist superseded?")
+        self.assertEqual(res["answer_status"], "widersprüchlich")
+        self.assertEqual({h["path"] for h in res["results"][:2]}, {"doku/preise_alt.md", "doku/preise_aktuell.md"})
+        self.assertEqual(res["results"][0]["path"], "doku/preise_aktuell.md")   # superseded_factor: die alte Fassung nach hinten
+
+    def test_maskierung_alle_befehle(self):
+        """ADR-001: mask_secrets gilt für alle Textfelder der Ausgabe — in Titel, Beschreibung, erster Zeile
+        ohne Überschrift, Überschrift und Body, in jedem Befehl, als JSON und als Text (V14)."""
+        root = neues_verzeichnis(self)
+        make(root, self.MASK_KORPUS)
+        self.assertEqual(cli("--root", str(root), "build").returncode, 0)
+        befehle = (("search", "Zugang Dienst Hotline"), ("search", "Zugang Dienst Hotline", "--json"),
+                   ("coverage", "Zugang Dienst"), ("coverage", "Zugang Dienst", "--json"),
+                   ("status",), ("status", "--json"), ("manifest",), ("manifest", "--json"),
+                   ("check",), ("check", "--json"), ("doctor",), ("doctor", "--json"),
+                   ("lint", "--all"), ("lint", "--all", "--json"))
+        for args in befehle:
+            with self.subTest(befehl=" ".join(args)):
+                r = cli_utf8("--root", str(root), *args)
+                self.assertNotIn("Traceback", r.stderr)
+                for m in self.MARKER:
+                    self.assertNotIn(m, r.stdout + r.stderr)
+        r = cli_utf8("--root", str(root), "search", "Zugang Dienst Hotline", "--json")
+        erg = json.loads(r.stdout)["results"]
+        self.assertEqual(len(erg), 1)   # die Datei bleibt auffindbar
+        self.assertEqual((erg[0]["path"], erg[0]["title"], erg[0]["heading"]),
+                         ("doku/secret.md", "Zugang [maskiert]", "[maskiert]"))   # „Token: …“ fällt ganz unter die Regel
+        self.assertTrue(erg[0]["snippet"].startswith("## [maskiert] Der Dienst ist nur intern erreichbar."))
+        self.assertEqual(erg[0]["snippet"].count("[maskiert]"), 3)   # Überschrift, Passwort, Schlüssel: je ganz
+        erste = [p for p in erg[0]["passages"] if "Zeile ohne" in p["body"]]
+        self.assertEqual(len(erste), 1)   # die erste Zeile ohne Überschrift ist auffindbar und maskiert
+        self.assertEqual((erste[0]["heading"], erste[0]["body"]), ("[maskiert] liegt in der ersten Zeile ohne Überschrift.",) * 2)
+
+    def test_index_fingerabdruck(self):
+        """ADR-006 mechanisch: Was build aus einer unveränderten Datei macht, ist hier festgehalten. Ändert es
+        jemand, ohne INDEX_FORMAT zu erhöhen, fällt dieser Test — nicht erst ein fremder Index (V4)."""
+        root = neues_verzeichnis(self)
+        make(root, self.FINGERABDRUCK_KORPUS)
+        cfg = W.load_cfg(root)
+        _, _, err = stille(W.cmd_build, root, cfg)
+        self.assertNotIn("Vollneubau", err)
+        with contextlib_closing(W.connect(root, cfg, create=False)) as c:
+            zeilen = [list(r) for r in c.execute("select path, title, head, body from t order by path, rowid")]
+        # erster.md: Überschrift+Einleitung, Alpha, Bravo mit Rest, langer Absatz in zwei Stücke
+        self.assertEqual([(z[0], z[2]) for z in zeilen][:5],
+                         [("a/erster.md", h) for h in ("Erster", "Alpha", "Bravo", "Bravo", "Bravo")])
+        self.assertEqual(zeilen[5][2], "Details")   # Elternüberschrift und reine Kurzüberschrift: Mitnahme, head bleibt
+        self.assertTrue(zeilen[5][3].startswith("# Zweiter\n\n## Hintergrund\n\n## Details"))
+        wert = hashlib.sha256("\n".join(json.dumps(z, ensure_ascii=False) for z in zeilen).encode("utf-8")).hexdigest()
+        self.assertEqual(wert, self.FINGERABDRUCK,
+                         "Indexausgabe geändert — `INDEX_FORMAT` erhöht (ADR-006) und die Konstante aktualisiert?")
+
+    def test_katalog_typ_geprueft(self):
+        """B-066: `type` außerhalb der dokumentierten Werte ist eine Warnung mit Zeile (JSON: unbekannte_typen);
+        leer oder fehlend bleibt erlaubt; der Fall wird gemessen."""
+        root = self.demo()
+        self.assertEqual(cli("--root", str(root), "build").returncode, 0)
+        pfad = neues_verzeichnis(self) / "katalog.jsonl"
+        fälle = [{"q": "Welche Farbe ist die Akzentfarbe der Marke?", "type": "sinnlos", "kind": "positiv",
+                  "expect": ["doku/brand_tokens.md"]},
+                 {"q": "Wie hoch ist der aktuelle Preis?", "type": "", "kind": "authority", "expect": ["doku/preise_aktuell.md"]},
+                 {"q": "Wie hieß der Preis vor der Erhöhung?", "kind": "authority", "expect": ["doku/preise_alt.md"]}]
+        pfad.write_text("".join(json.dumps(f, ensure_ascii=False) + "\n" for f in fälle), encoding="utf-8")
+        warnungen = []
+        self.assertEqual(len(VC.load_catalog(str(pfad), warnungen)), 3)
+        self.assertEqual([(w["zeile"], w["type"]) for w in warnungen], [(1, "sinnlos")])
+        r = run_py("validate_catalog.py", "--root", str(root), "--catalog", str(pfad), "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"Warnung: {pfad}:1: type 'sinnlos'", r.stderr)
+        j = json.loads(r.stdout)
+        self.assertEqual([(u["zeile"], u["type"]) for u in j["unbekannte_typen"]], [(1, "sinnlos")])
+        self.assertEqual(j["katalog"]["gesamt"], 3)   # gemessen
+        r = run_py("validate_catalog.py", "--root", str(root), "--catalog", str(pfad))
+        self.assertIn("1 Fall/Fälle mit type außerhalb von", r.stdout)
+
+    def test_gates_skript_waehlt_interpreter(self):
+        """tools/gates.sh prüft jeden Kandidaten durch Aufruf (wie install.sh): ein `python3`, das kein Python
+        ist (Microsoft-Store-Alias, Exit 9009), wird nicht gewählt; ein ungeeigneter PYTHON ist Exit 2."""
+        skript = HERE / "tools" / "gates.sh"
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("kein bash für tools/gates.sh")
+        self.assertEqual(subprocess.run([bash, "-n", str(skript)], capture_output=True).returncode, 0)
+        env = {k: v for k, v in os.environ.items() if k != "PYTHON"}
+        stub = neues_verzeichnis(self) / "stub"   # Store-Stub wie im Installer-Rauchtest der CI
+        stub.mkdir()
+        (stub / "python3").write_text("#!/bin/sh\necho 'Python was not found; run without arguments to install from "
+                                      "the Microsoft Store' >&2\nexit 9009\n", encoding="utf-8")
+        (stub / "python3").chmod(0o755)
+        env["PATH"] = str(stub) + os.pathsep + env.get("PATH", "")
+        r = subprocess.run([bash, str(skript), "--nur-interpreter"], capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith("Interpreter: "), r.stdout)
+        self.assertNotIn(str(stub), r.stdout)   # der Store-Stub wurde nicht gewählt
+        r = subprocess.run([bash, str(skript), "--quatsch"], capture_output=True, encoding="utf-8", env=env)
+        self.assertEqual(r.returncode, 2)
+        if os.name != "nt":   # PYTHON mit Posix-Pfad; unter Windows würde der Pfad die Bash-Prüfung nicht erreichen
+            env["PYTHON"] = str(stub / "python3")
+            r = subprocess.run([bash, str(skript), "--nur-interpreter"], capture_output=True, encoding="utf-8", env=env)
+            self.assertEqual((r.returncode, "genügt nicht" in r.stderr), (2, True))
+
+    def test_doku_ohne_feste_messwerte(self):
+        """B-068: In Doku und Eintrittsblock stehen keine festen Messwerte mehr, die bei jedem Lauf altern —
+        dort steht der Live-Abruf. Gemessene Werte mit Datum und Version (README, benefits, Architektur) sind
+        erlaubt; die Regel trifft Formulierungen ohne Stand und Testzahlen."""
+        dateien = list((HERE / "docs").glob("*.md")) + [HERE / "README.md", HERE / "README.de.md"]
+        verboten = (re.compile(r"Referenzwerte \(historisch\)"), re.compile(r"Reference values \(historical\)"),
+                    re.compile(r"Referenz-Messwerte \("), re.compile(r"Reference measurements \("),
+                    re.compile(r"\b\d+/\d+ [Tt]ests\b"))
+        for p in dateien:
+            text = p.read_text(encoding="utf-8")
+            for muster in verboten:
+                with self.subTest(datei=p.name, muster=muster.pattern):
+                    self.assertIsNone(muster.search(text), f"{p.name}: fester Messwert ohne Stand — Live-Abruf nennen")
+        for name, zeile in (("docs/agentic-setup.de.md", "Bestands- und Graph-Zahlen"), ("docs/agentic-setup.en.md", "Stock and graph figures")):
+            text = (HERE / name).read_text(encoding="utf-8")
+            with self.subTest(datei=name):
+                self.assertIn(zeile, text)            # Regel im Eintrittsblock §8
+                self.assertIn("graphify-out/", text.split("Nie:", 1)[1].split("```", 1)[0] if "Nie:" in text else
+                              text.split("Never:", 1)[1].split("```", 1)[0])   # Nie: … graphify-out/ committen
 
 
 def contextlib_closing(c):

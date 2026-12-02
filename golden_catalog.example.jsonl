@@ -5,3 +5,4 @@
 {"q":"Welche Safe Zones gelten für Pinterest Anzeigen?","type":"stichwort","kind":"negativ","expect":[],"passage":[],"answer":"nicht_belegt"}
 {"q":"Was kostet das Produkt in Zimbabwe?","type":"stichwort","kind":"negativ","expect":[],"passage":[],"answer":"nicht_belegt"}
 {"q":"Welche Datei regelt den Kampagnenbetrieb?","type":"frontmatter","kind":"positiv","expect":["doku/anzeigen_specs.md"],"answer":"belegt","note":"Antwort nur über description erreichbar (B-022)"}
+{"q":"Welche Preisfassung ist superseded?","type":"frontmatter","kind":"authority","expect":["doku/preise_alt.md","doku/preise_aktuell.md"],"answer":"widersprüchlich","note":"Antwort nur über status erreichbar (B-022)"}

@@ -36,11 +36,16 @@ try:
 except ModuleNotFoundError:  # Python < 3.11
     tomllib = None
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 MAX_FILE_BYTES = 600_000   # Vorgabe für Textdateien (Bytes); Binärcontainer über [corpus] max_binary_bytes
 # Indexformat (ADR-006): erhöhen, sobald sich ändert, was build aus einer unveränderten Datei
 # erzeugt (Parsing, Chunking, Felder, Hash). Ein abweichender Wert erzwingt beim nächsten build einen Vollneubau.
-INDEX_FORMAT = "4"
+INDEX_FORMAT = "5"
+# Optionen, die bestimmen, was build aus einer UNVERÄNDERTEN Datei erzeugt (ADR-015). Weicht ein Wert vom im Index
+# gespeicherten Stand ab, baut build vollständig neu. Scope-Optionen gehören nicht dazu: Eine Datei, die neu in den
+# Scope rückt, hat keinen Hash-Eintrag; eine, die herausfällt, wird entfernt.
+VERARBEITUNGSOPTIONEN = (("index", "max_chunk_chars"), ("index", "min_chunk_chars"),
+                         ("corpus", "max_extracted_chars"), ("index", "frontmatter_fields"))
 FM_RE = re.compile(r"---[ \t]*\n(?:(.*?)\n)??---[ \t]*(?:\n|\Z)", re.S)   # Frontmatter-Block (auch leer, auch am Dateiende)
 FM_KEY_RE = re.compile(r"^([A-Za-z0-9_][A-Za-z0-9_\-]*):\s*(.*)$")
 
@@ -54,7 +59,9 @@ DEFAULTS = {
                "ignore_file": ".graphifyignore", "extra_ignore": [".wikitila/", "graphify-out/", "~$*"],
                "include_hidden": [],   # versteckte Einträge sind standardmäßig aus (ADR-011)
                "max_file_bytes": MAX_FILE_BYTES, "max_binary_bytes": 26_214_400, "max_extracted_chars": 600_000},
-    "index": {"db": ".wikitila/index.db", "max_chunk_chars": 450, "min_chunk_chars": 40},
+    "index": {"db": ".wikitila/index.db", "max_chunk_chars": 450, "min_chunk_chars": 40,
+              # weitere flache Frontmatter-Zeilen, die durchsuchbar sind (ADR-017, Opt-in; z. B. ["tags", "type"])
+              "frontmatter_fields": []},
     "rank": {"filename_boost": 0.004, "graph_weight": 0.05, "graph_top": 3, "rrf_k": 60, "confirmed_boost": 0.0175, "stem_prefix": True,
              "superseded_factor": 0.8, "chunks_per_file": 1,
              # Antwort-Tor-Regel (ADR-008), Opt-in: abstain_min_len 0 schaltet sie aus. Sonst: ein im Index
@@ -67,8 +74,14 @@ DEFAULTS = {
     "embedding": {"enabled": False, "model": "embeddinggemma:latest", "url": "http://localhost:11434"},
     "decision": {"enabled": False, "backend": "chat", "model": "", "url": "http://localhost:11434", "top_k": 8, "chars": 400,
                  "token_env": "LAYA_TOKEN"},
-    "authority": {"enabled": True, "register": ""},
-    "privacy": {"mask_secrets": True},
+    "authority": {"enabled": True, "register": "",
+                 # Registerfelder mit Alias-Wirkung und die Trefferregel (ADR-014). "teilstring" ist das Verhalten
+                 # vor 0.7.0 und bleibt ein Release lang als Vergleichsbasis und Rückweg.
+                 "alias_fields": ["id", "scope", "aliases"], "alias_match": "wort"},
+    "privacy": {"mask_secrets": True,
+                # Kontaktdaten (E-Mail, Telefon, IBAN) in Textausgaben maskieren — nur auf Opt-in (ADR-016):
+                # die Regeln haben Fehlalarmrisiko auf Nummern im Inhalt.
+                "mask_contacts": False},
     "lint": {"require": ["title", "description"],
              "status_values": ["draft", "stable", "deprecated", "superseded"],   # superseded wertet der Index ab
              "exclude": ["index.md", "log.md", "README.md", "CHANGELOG.md",
@@ -86,6 +99,10 @@ SECRET_RES = [
     re.compile(r"(?i)\b(passw\w*|token|secret|api[_\- ]?key|apikey)\b\s*[:=]\s*[`'\"]?[^\s`'\"]{8,}"),
     re.compile(r"\b[A-Za-z0-9_\-]{40,}\b"),
 ]
+# Registerfelder, die als Such-Alias wirken dürfen (ADR-014). `note` ist Beleg und Begründung und wirkt nur,
+# wer es ausdrücklich in [authority] alias_fields einträgt.
+ALIAS_QUELLEN = ("id", "scope", "aliases", "note")
+ALIAS_REGELN = ("wort", "teilstring")
 
 
 def merge(base: dict, over: dict) -> dict:
@@ -122,17 +139,33 @@ def load_register(root: Path, cfg: dict) -> dict:
         warn.append(f"Authority-Register ungültig ({path.name}: erwartet Objekt mit Liste 'entries') — Register wird ignoriert")
         return out
     s = lambda v: v if isinstance(v, str) else ""
+    felder = [f for f in ((cfg.get("authority") or {}).get("alias_fields") or DEFAULTS["authority"]["alias_fields"])
+              if f in ALIAS_QUELLEN]
     for i, e in enumerate(entries):
         if not isinstance(e, dict) or not isinstance(e.get("canonical"), str) or not e["canonical"].strip():
             warn.append(f"Authority-Register: Eintrag {i} übersprungen (kein Objekt oder 'canonical' fehlt)")
             continue
         canon = e["canonical"].strip()
+        name = e.get("id") or canon
         stale = e.get("stale_after")
         if stale is not None and not (isinstance(stale, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", stale)):
-            warn.append(f"Authority-Register: '{e.get('id') or canon}' stale_after ungültig (erwartet JJJJ-MM-TT) — ignoriert")
+            warn.append(f"Authority-Register: '{name}' stale_after ungültig (erwartet JJJJ-MM-TT) — ignoriert")
             stale = None
         vals = e.get("value") or []
         vals = [vals] if isinstance(vals, str) else [v for v in vals if isinstance(v, str)] if isinstance(vals, list) else []
+        # `aliases` (ADR-014): Liste von Wörtern oder Wortgruppen, die die kanonische Datei heben, wenn die Frage
+        # sie enthält. Ein einzelner Text gilt als ein Eintrag.
+        roh = e.get("aliases") or []
+        if isinstance(roh, str):
+            aliases = [roh.strip()] if roh.strip() else []
+        elif isinstance(roh, list):
+            aliases = [x.strip() for x in roh if isinstance(x, str) and x.strip()]
+            if len(aliases) != len(roh):
+                warn.append(f"Authority-Register: '{name}' aliases enthält Nicht-Texte — diese übersprungen")
+        else:
+            aliases = []
+            warn.append(f"Authority-Register: '{name}' aliases ist keine Liste — ignoriert")
+        texte = {"id": s(e.get("id")), "scope": s(e.get("scope")), "note": s(e.get("note"))}
         out["meta"][canon] = {
             "authority": e.get("authority"),
             "stale_after": stale,
@@ -140,7 +173,13 @@ def load_register(root: Path, cfg: dict) -> dict:
             "verified_at": e.get("verified_at"),
             "confirmed": e.get("authority_confirmed") is True,
             "value": vals,
-            "alias": " ".join([s(e.get("id")), s(e.get("scope")), s(e.get("note"))]),
+            # Alias-Lage je Trefferregel: `alias` ist der Text für die alte Teilstring-Regel, `alias_woerter`
+            # die Wortmenge aus id/scope (und note, falls ausdrücklich eingeschaltet), `alias_gruppen`
+            # die Wortgruppen aus `aliases` (treffen nur, wenn alle ihre Wörter in der Frage stehen).
+            "alias": " ".join([texte[f] for f in felder if f != "aliases"] + (aliases if "aliases" in felder else [])).lower(),
+            "alias_woerter": frozenset(tokens(" ".join(texte[f] for f in felder if f != "aliases"))),
+            "alias_gruppen": [g for g in (tokens(x) for x in aliases) if g] if "aliases" in felder else [],
+            "note": texte["note"],
         }
         sup = e.get("supersedes") or []
         if not isinstance(sup, list):
@@ -192,6 +231,18 @@ def check_cfg(over: dict, src: Path) -> None:
     for k in ("max_file_bytes", "max_binary_bytes", "max_extracted_chars"):
         if over.get("corpus", {}).get(k, 1) < 1:
             raise WikitilaError(f"Konfiguration fehlerhaft: {src}: corpus.{k} muss ≥ 1 sein")
+    av = over.get("authority", {})
+    if av.get("alias_match", "wort") not in ALIAS_REGELN:
+        raise WikitilaError(f"Konfiguration fehlerhaft: {src}: authority.alias_match = {av['alias_match']!r} — erwartet "
+                            f"{' oder '.join(ALIAS_REGELN)}")
+    falsch = [f for f in av.get("alias_fields", []) if f not in ALIAS_QUELLEN]
+    if falsch:
+        raise WikitilaError(f"Konfiguration fehlerhaft: {src}: authority.alias_fields kennt nur "
+                            f"{', '.join(ALIAS_QUELLEN)} (nicht: {', '.join(falsch)})")
+    falsch = [f for f in over.get("index", {}).get("frontmatter_fields", []) if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_\-]*", f)]
+    if falsch:
+        raise WikitilaError(f"Konfiguration fehlerhaft: {src}: index.frontmatter_fields erwartet Feldnamen "
+                            f"ohne Doppelpunkt und Leerzeichen (nicht: {', '.join(falsch)})")
 
 
 def load_cfg(root: Path) -> dict:
@@ -218,6 +269,57 @@ def mask(t: str) -> str:
     for r in SECRET_RES:
         t = r.sub("[maskiert]", t)
     return t
+
+
+# Kontaktdaten (ADR-016, Opt-in): Muster liefern Kandidaten, die Prüfung trennt Telefon und IBAN von Nummern
+# im Inhalt (Daten, Preise, Auflösungen, Bestellnummern). Ein Fehlalarm würde echten Beleg verstecken; ein
+# verpasster Treffer steht nur im Text (Opt-in ist aus, solange niemand es einschaltet).
+KONTAKT_RES = [
+    re.compile(r"(?<![\w.+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w.-])"),   # E-Mail
+    re.compile(r"(?<![\w-])\+?\(?\d[\d ()/-]{5,}\d\)?(?![\w-]|\.\d)"),   # Telefon: Kandidat, Prüfung in ist_telefon
+    re.compile(r"\b[A-Za-z]{2}\d{2}(?: ?[A-Za-z0-9]{4}){2,7}(?: ?[A-Za-z0-9]{1,3})?\b"),   # IBAN: Kandidat, Prüfung in ist_iban
+]
+DATUM_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$|^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$")
+
+
+def ist_telefon(k: str) -> bool:
+    """7 bis 15 Ziffern; beginnt mit +, 0 oder ( und trägt ein Trennzeichen (mit + auch ohne). Kein Datum und keine
+    Preiskette wie „549/899/1199“ (drei oder mehr Zahlengruppen mit Schrägstrich). Ohne führende 0 oder + bleibt
+    eine Nummer unmaskiert (Jahresbereich „2019 - 2024“, US-Nummer „555-0132“): Fehlalarme wiegen schwerer."""
+    k = k.strip()
+    ziffern = re.sub(r"\D", "", k)
+    if not 7 <= len(ziffern) <= 15 or DATUM_RE.match(k) or not k.startswith(("+", "0", "(")):
+        return False
+    if k.count("/") >= 2:
+        return False
+    return k.startswith("+") or bool(re.search(r"[ ()/-]", k))
+
+
+def ist_iban(k: str) -> bool:
+    """Länge 15 bis 34 und richtige Prüfziffer (mod 97): eine zufällige Buchstaben-Ziffern-Folge besteht das nicht."""
+    z = re.sub(r"[^A-Za-z0-9]", "", k).upper()
+    if not 15 <= len(z) <= 34 or not re.fullmatch(r"[A-Z]{2}\d{2}[A-Z0-9]+", z):
+        return False
+    umgedreht = z[4:] + z[:4]
+    return int("".join(str(int(ch, 36)) for ch in umgedreht)) % 97 == 1
+
+
+def mask_kontakte(t: str) -> str:
+    for i, r in enumerate(KONTAKT_RES):
+        pruefung = (lambda _: True) if i == 0 else ist_telefon if i == 1 else ist_iban
+        t = r.sub(lambda m: "[maskiert]" if pruefung(m.group(0)) else m.group(0), t)
+    return t
+
+
+def ausgabe_maskierung(cfg: dict):
+    """Die Maskierung für alle Textausgaben eines Befehls: Geheimnisse nach [privacy] mask_secrets (Vorgabe an,
+    ADR-001), Kontaktdaten nach mask_contacts (Opt-in, ADR-016) — beides unabhängig voneinander. Pfade und
+    Dateinamen gehen bewusst nicht durch sie."""
+    p = cfg.get("privacy") or DEFAULTS["privacy"]
+    s, k = p.get("mask_secrets", True), p.get("mask_contacts")
+    if s and k:
+        return lambda x: mask_kontakte(mask(x))
+    return mask if s else mask_kontakte if k else (lambda x: x)
 
 
 # ---------- Ignore (gitignore-light) ----------
@@ -333,8 +435,9 @@ def source_fingerprint(root: Path, rel: str, cfg: dict) -> tuple[str | None, str
 
 
 def extract_source(root: Path, rel: str, cfg: dict) -> tuple[dict | None, str | None]:
-    """Liest und normalisiert eine Datei für build: liefert ({title, description, status, superseded_by, body, raw_text}, None)
-    oder (None, grund). Markdown/Text über parse_doc, Office/PDF über wikitila_extract."""
+    """Liest und normalisiert eine Datei für build: liefert ({title, description, status, superseded_by, body,
+    raw_text, fm}, None) oder (None, grund). Markdown/Text über parse_doc, Office/PDF über wikitila_extract;
+    fm sind die flachen Frontmatter-Zeilen (Office: leer) für [index] frontmatter_fields (ADR-017)."""
     ext = Path(rel).suffix.lower()
     if ext not in EX._EXTRACTORS:
         if read_source is not _ORIG_READ_SOURCE:
@@ -354,7 +457,7 @@ def extract_source(root: Path, rel: str, cfg: dict) -> tuple[dict | None, str | 
         mt = re.search(r"^#\s+(.+)$", body, re.M)
         base = fm.get("title") or (mt.group(1).strip() if mt else Path(rel).stem)
         return {"title": base, "description": fm.get("description", ""), "status": fm.get("status", ""),
-                "superseded_by": fm.get("superseded_by", ""), "body": body, "raw_text": raw}, None
+                "superseded_by": fm.get("superseded_by", ""), "body": body, "raw_text": raw, "fm": fm}, None
     doc, why = EX.extract_file(
         root / rel,
         max_file_bytes=_size_limit("a.txt", cfg),
@@ -366,7 +469,7 @@ def extract_source(root: Path, rel: str, cfg: dict) -> tuple[dict | None, str | 
     mt = re.search(r"^#\s+(.+)$", doc.body, re.M)
     base = doc.title or (mt.group(1).strip() if mt else Path(rel).stem)
     return {"title": base, "description": doc.description, "status": "", "superseded_by": "",
-            "body": doc.body, "raw_text": doc.body}, None
+            "body": doc.body, "raw_text": doc.body, "fm": {}}, None
 
 
 def retained(known: dict, seen: set, unreadable: list[str]) -> set:
@@ -400,16 +503,24 @@ def parse_doc(text: str) -> tuple[dict, str]:
 
 
 def chunk_text(body: str, cap: int, mn: int) -> list[tuple[str, str]]:
+    """Abschnitte nach Überschrift (bis ###), Paragraphen gebündelt bis cap Zeichen. Nichts entfällt (0.7.0):
+    was zu kurz ist, um allein zu stehen — Einleitung ohne Überschrift, Überschrift ohne eigenen Text — wird
+    in Dokumentreihenfolge vor den nächsten stehenden Abschnitt gestellt, dessen head die eigene Überschrift
+    bleibt; was am Ende übrig ist, hängt am letzten Chunk (gibt es keinen: ein Chunk mit leerem head)."""
     out = []
+    mitnahme: list[str] = []   # zu kurz zum Alleinstehen, in Dokumentreihenfolge
     for sec in re.split(r"(?m)^(?=#{1,3}\s)", body):
         sec = sec.strip()
-        # Kurze Abschnitte mit Überschrift und Inhalt behalten („## Schrift · Bai Jamjuree“);
-        # nur Überschriften ohne Inhalt oder kurzer Text ohne Überschrift entfallen.
+        if not sec:
+            continue
         if len(sec) < mn and ("\n" not in sec or not sec.startswith("#")):
+            mitnahme.append(sec)
             continue
         head = sec.split("\n", 1)[0].lstrip("# ").strip()
+        text = "\n\n".join([*mitnahme, sec]) if mitnahme else sec
+        mitnahme = []
         cur = ""
-        for para in re.split(r"\n\s*\n", sec):
+        for para in re.split(r"\n\s*\n", text):
             while len(para) > cap * 1.5:  # sehr lange Absätze an Satzgrenzen teilen
                 cut = max(para.rfind(". ", 0, cap), para.rfind("\n", 0, cap))
                 cut = cut + 1 if cut > cap // 3 else cap
@@ -422,7 +533,13 @@ def chunk_text(body: str, cap: int, mn: int) -> list[tuple[str, str]]:
             cur += ("\n\n" if cur else "") + para
         if cur.strip():
             out.append((head, cur))
-    return [(h, c) for h, c in out if len(c.strip()) >= mn or (h and "\n" in c)]
+    rest = "\n\n".join(mitnahme)
+    if rest:
+        if out:
+            out[-1] = (out[-1][0], out[-1][1] + "\n\n" + rest)   # Endrest hängt am letzten Chunk
+        else:
+            out.append(("", rest))
+    return out
 
 
 def connect(root: Path, cfg: dict, create: bool = True) -> sqlite3.Connection:
@@ -467,6 +584,32 @@ def _schema(c) -> None:
 def index_format(c) -> str | None:
     row = c.execute("select v from meta where k='format'").fetchone()
     return row[0] if row else None
+
+
+def verarbeitungsoptionen(cfg: dict) -> dict:
+    """Die Optionen, die bestimmen, was build aus einer unveränderten Datei macht (ADR-015)."""
+    return {f"{a}.{b}": cfg[a][b] for a, b in VERARBEITUNGSOPTIONEN}
+
+
+def gespeicherte_optionen(c) -> dict:
+    """meta.processing des letzten Build (ADR-015); leer, wenn der Eintrag fehlt oder unlesbar ist."""
+    row = c.execute("select v from meta where k='processing'").fetchone()
+    try:
+        v = json.loads(row[0]) if row else {}
+    except ValueError:
+        v = {}
+    return v if isinstance(v, dict) else {}
+
+
+def optionen_geaendert(c, cfg: dict) -> dict[str, str]:
+    """Abweichungen der Index-Optionen zum letzten Build: {schlüssel: „alt → neu“}; leer, wenn der Index mit
+    diesen Optionen gebaut wurde. Ein Index ohne Fingerabdruck bei aktuellem Format ist nicht einzuordnen und
+    gilt komplett als abweichend; ältere Formate deckt der Formatsprung ab."""
+    if index_format(c) != INDEX_FORMAT:
+        return {}
+    alt, neu = gespeicherte_optionen(c), verarbeitungsoptionen(cfg)
+    text = lambda v: v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    return {k: f"{text(alt[k]) if k in alt else '–'} → {text(v)}" for k, v in neu.items() if alt.get(k) != v}
 
 
 def unreadable_entries(c) -> list[str]:
@@ -666,13 +809,17 @@ def cmd_build(root: Path, cfg: dict, a=None):
     known = {p: s for p, s in c.execute("select path, sha from files")}
     known_unex = unextractable_entries(c)
     fmt = index_format(c)
-    full_rebuild = bool(known or known_unex) and fmt != INDEX_FORMAT   # ein erster Build verwirft nichts und ist keiner
-    if fmt != INDEX_FORMAT:
-        # ADR-006: Hash-Vergleich allein erkennt keine geänderte Verarbeitung — alles neu aufbauen.
+    opt_diff = optionen_geaendert(c, cfg)
+    # ADR-006: Hash-Vergleich allein erkennt keine geänderte Verarbeitung — alles neu aufbauen.
+    # Ein erster Build verwirft nichts und ist keiner; dasselbe gilt für geänderte Index-Optionen (ADR-015).
+    full_rebuild = bool(known or known_unex) and (fmt != INDEX_FORMAT or bool(opt_diff))
+    if fmt != INDEX_FORMAT or opt_diff:
         if full_rebuild:
             had_emb = c.execute("select count(*) from emb").fetchone()[0] > 0
-            print(f"Indexformat {fmt or 'alt'} → {INDEX_FORMAT}: Vollneubau"
-                  + (" (Vektoren danach mit `embed` neu erzeugen)" if had_emb else ""), file=sys.stderr)
+            warum = (f"Indexformat {fmt or 'alt'} → {INDEX_FORMAT}" if fmt != INDEX_FORMAT
+                     else "Index-Optionen geändert (" + ", ".join(f"{k}: {t}" for k, t in opt_diff.items()) + ")")
+            print(f"{warum}: Vollneubau" + (" (Vektoren danach mit `embed` neu erzeugen)" if had_emb else ""),
+                  file=sys.stderr)
         for tbl in ("t", "chunks", "files", "emb", "links", "link_refs", "ent"):
             c.execute(f"delete from {tbl}")
         c.execute("delete from meta where k in ('unextractable', 'links_ready')")
@@ -713,6 +860,8 @@ def cmd_build(root: Path, cfg: dict, a=None):
         # Frontmatter-Metadaten durchsuchbar machen: status (proposed/accepted/…) und
         # superseded_by tragen Antworten, die sonst nicht auffindbar wären („verbindlich beschlossen?“ -> „proposed“).
         fm_extra = " ".join(x for x in (doc["status"], doc["superseded_by"]) if x)
+        # ADR-017: weitere flache Frontmatter-Zeilen (tags, type) nur auf Wunsch durchsuchbar — Opt-in, Vorgabe leer.
+        fm_extra += "".join(" " + str(doc.get("fm", {}).get(f.lower(), "") or "") for f in cfg["index"]["frontmatter_fields"])
         title_field = " ".join(x for x in (search_title, desc, fm_extra) if x)
         chs = chunk_text(body, cap, mn) or [(base, base + (" " + body.strip() if body.strip() else ""))]  # Kurzdatei bleibt über den Titel auffindbar
         for head, ch in chs:
@@ -753,6 +902,9 @@ def cmd_build(root: Path, cfg: dict, a=None):
     c.execute("insert or replace into meta values ('built', ?)", (time.strftime("%Y-%m-%dT%H:%M:%S"),))
     c.execute("insert or replace into meta values ('format', ?)", (INDEX_FORMAT,))
     c.execute("insert or replace into meta values ('version', ?)", (__version__,))
+    # ADR-015: Fingerabdruck der Index-Optionen, damit ein Wechsel unveränderte Dateien nicht überspringt.
+    c.execute("insert or replace into meta values ('processing', ?)",
+              (json.dumps(verarbeitungsoptionen(cfg), sort_keys=True, ensure_ascii=False),))
     # ADR-012: die nicht lesbaren Einträge überleben den Build, search/status melden sie, bis ein Build sie lesen kann.
     # Nach einem formatbedingten Vollneubau gibt es keinen letzten Stand: sie fehlen dann im Index.
     c.execute("delete from meta where k='unreadable'")
@@ -1031,7 +1183,7 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
             for ent, lab, n in c.execute("select entity, label, n from ent where doc=?", (p,)):
                 wgt = 1 / math.log(2 + n)
                 for (d2,) in c.execute("select doc from ent where entity=? and doc!=?", (ent, p)):
-                    lab_out = mask(lab) if cfg["privacy"]["mask_secrets"] else lab   # F2: Entitäts-Labels aus dem Graph
+                    lab_out = ausgabe_maskierung(cfg)(lab)   # F2: Entitäts-Labels aus dem Graph
                     add[d2] += r["graph_weight"] * s * wgt; why[d2].append(f"teilt '{lab_out}'")
         for b, a in add.items():
             sc[b] = sc.get(b, 0) + a
@@ -1064,16 +1216,28 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
                 if old not in penalized:
                     sc[old] *= r["superseded_factor"]; penalized.add(old)
                 why[old].append(f"überholt durch {os.path.basename(new)}")
-        # Register als Thema→kanonisch-Karte: Trifft die Frage ein Register-Thema, die kanonische Datei hochziehen
+        # Register als Thema→kanonisch-Karte: Trifft die Frage ein Register-Thema, die kanonische Datei hochziehen.
+        # ADR-014: Treffer ist ein Wort (Token) aus id, scope oder aliases — kein Teilstring, kein Freitext aus note.
+        # Ein Treffer hebt auch ohne Texttreffer: Das ist die vom Owner bestätigte Zuordnung Thema → Datei.
+        # Der Trace nennt den auslösenden Alias, damit die Einordnung prüfbar bleibt.
         qtoks = tokens(q)
+        qs = set(qtoks)
+        alte_regel = (cfg.get("authority") or {}).get("alias_match", "wort") == "teilstring"
         for canon, m in reg.get("meta", {}).items():
-            alias = (m.get("alias") or "").lower()
-            if canon in meta and any(t in alias for t in qtoks):
+            if canon not in meta:
+                continue
+            if alte_regel:
+                alias = m.get("alias") or ""
+                treffer = [t for t in qtoks if t in alias]
+            else:
+                treffer = [t for t in qtoks if t in (m.get("alias_woerter") or frozenset())]
+                treffer += [" ".join(g) for g in m.get("alias_gruppen") or [] if all(w in qs for w in g)]
+            if treffer:
                 # confirmed (Owner-Segen) hebt auf RRF-Spitzenniveau; unconfirmed bleibt einordnender Bodenwert
                 floor = r["confirmed_boost"] if m.get("confirmed") else 0.015
                 sc[canon] = max(sc.get(canon, 0.0), floor)
                 why[canon].append("kanonisch (Thema im Register)")
-                auth_events.append(f"Register-Thema: {os.path.basename(canon)}")
+                auth_events.append(f"Register-Thema: {os.path.basename(canon)} (Alias: {', '.join(dict.fromkeys(treffer))[:80]})")
                 if canon not in best_chunks:
                     vals = m.get("value") or []
                     if vals:
@@ -1097,7 +1261,7 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
             if not row:
                 ids = chunk_ids(c, p)[:1]
                 row = (c.execute("select head, body from t where rowid=?", (ids[0],)).fetchone() if ids else None) or ("", "")
-            cands.append((p + " / " + row[0], mask(row[1]) if cfg["privacy"]["mask_secrets"] else row[1]))
+            cands.append((p + " / " + row[0], ausgabe_maskierung(cfg)(row[1])))
         try:
             ds = (decide_systemone if cfg["decision"]["backend"] == "systemone" else decide)(cfg, q, cands)
             order_d = sorted(range(len(head)), key=lambda i: -ds[i])
@@ -1109,6 +1273,7 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
             note = f"Decision-Modell Rückfall: {str(e)[:60]}"
     widen = int(r.get("passage_widen", 0) or 0)
     out = []
+    roh_texte_von, roh_titel = {}, {}   # unmaskierter Text je Datei, nur für die Term-Diagnose unten
     for p, s in ranked[:k]:
         rm = reg.get("meta", {}).get(p, {}) if reg else {}
         vals = rm.get("value") or []
@@ -1145,12 +1310,13 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
                 rows.append((cid, row[0], row[1]))
         if not rows:
             rows = [(None, "", "")]
-        pr = cfg["privacy"]["mask_secrets"]
-        mk = mask if pr else (lambda x: x)   # F2: alle Textfelder der Ausgabe, nicht nur body
+        mk = ausgabe_maskierung(cfg)   # F2: alle Textfelder der Ausgabe, nicht nur body; Kontakte nur per Opt-in (ADR-016)
         passages = []
         primary_passage = None
+        roh_texte = []
         for cid, head, body in rows:
             body = re.sub(r"\s+", " ", body).strip()
+            roh_texte.append((head + " " + body).lower())   # unmaskiert, nur für die Term-Diagnose unten
             entry = {"heading": mk(head), "body": mk(body)}
             if widen > 0 and cid not in matched_set:
                 entry["context"] = True
@@ -1171,6 +1337,7 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
                     "authority": mk(rm.get("authority")) if rm.get("authority") else None,
                     "verified_at": rm.get("verified_at"),
                     "stale": stale, "unverified": unverified})
+        roh_texte_von[p], roh_titel[p] = roh_texte, str(meta.get(p, ("",))[0]).lower()
     # Auflösung sichtbar machen (F14): `widersprüchlich` heißt „eine abgelöste Quelle ist im Ergebnis“, nicht
     # „unerklärter Widerspruch“. Aufgelöst ist sie nur, wenn jede abgelöste Datei ihre Nachfolgerin ebenfalls
     # unter den Treffern hat — das ist ein Zusatzfeld, die Antwortstatus-Logik bleibt unverändert.
@@ -1190,8 +1357,9 @@ def search(c, cfg, q: str, k=5, *, graph=True, dense=None, filename=True, decisi
     unmatched = [t for t in toks if t not in matched]
     top1_missing = []
     if out:
-        t1 = " ".join([out[0]["title"], out[0]["heading"]] +
-                      [p["heading"] + " " + p["body"] for p in out[0]["passages"]]).lower()
+        # Gegen den unmaskierten Text geprüft: Ein maskierter Begriff steht im Ergebnis, auch wenn die Fundstelle
+        # ihn nicht zeigt — sonst meldete die Diagnose „fehlt“ für jede Telefonnummer und jeden Schlüssel.
+        t1 = " ".join([roh_titel.get(out[0]["path"], "")] + roh_texte_von.get(out[0]["path"], []))
         top1_missing = [t for t in toks if t in matched and t not in t1]
     cov = coverage_grade(c, cfg, q)
     # ADR-008 (Opt-in, abstain_min_len 0 = aus): Ein im Index unbekannter Begriff, lang genug, plus geringe
@@ -1435,7 +1603,8 @@ def cmd_status(root, cfg, a=None):
                               "built": built, "files": q("select count(*) from files"), "chunks": q("select count(*) from t"),
                               "link_edges": q("select count(*) from links") // 2,
                               "entity_assignments": q("select count(*) from ent"), "vectors": q("select count(*) from emb"),
-                              "hints": hints, "graph": g_nums}, ensure_ascii=False, indent=1))
+                              "hints": hints, "graph": g_nums, "options_changed": list(optionen_geaendert(c, cfg))},
+                             ensure_ascii=False, indent=1))
             return
         print(f"Dateien {q('select count(*) from files')}, Abschnitte {q('select count(*) from t')}, "
               f"Link-Kanten {q('select count(*) from links')//2}, Entitäts-Zuordnungen {q('select count(*) from ent')}, "
@@ -1453,6 +1622,8 @@ def index_hints(c, cfg) -> list[str]:
     fmt = index_format(c)
     if fmt != INDEX_FORMAT:
         out.append(f"Indexformat {fmt or 'alt'} ist veraltet (aktuell {INDEX_FORMAT}) — `build` baut ihn vollständig neu")
+    for k, t in optionen_geaendert(c, cfg).items():
+        out.append(f"Index-Optionen weichen ab ({k}: {t}) — `build` baut ihn vollständig neu")
     unr = unreadable_entries(c)
     if unr:
         out.append("Beim letzten Build nicht lesbar (letzter Indexstand): " + ", ".join(unr[:5])
@@ -1487,7 +1658,8 @@ def graph_hints(c, cfg, root: Path) -> tuple[list[str], dict]:
     resolved_entity_edges (davon mit indexierter Datei), only_index (indexierte Dateien ohne Dokument-Knoten),
     only_graph (Dokument-Knoten ohne Index-Datei). Ohne graph.json alles 0 und kein Hinweis. Ist die Datei
     unlesbar, ein Hinweis (derselbe wie in build) und die Zahlen null: „0“ wäre eine Aussage, die niemand prüfte.
-    Beispiele sind Pfade wie die Register-Hinweise — unmaskiert, sonst machte die 40-Zeichen-Regel sie unlesbar.
+    Beispiele sind Pfade wie die Register-Hinweise — unmaskiert, sonst machte die 40-Zeichen-Regel sie unlesbar;
+    nur der Rückfall auf ein Knoten-Label geht durch die Maskierung.
     """
     zero = {"present": False, "documents": 0, "entity_edges": 0, "resolved_entity_edges": 0,
             "only_index": 0, "only_graph": 0}
@@ -1515,7 +1687,7 @@ def graph_hints(c, cfg, root: Path) -> tuple[list[str], dict]:
     nums["only_index"], nums["only_graph"] = len(only_index), len(only_graph)
     out = []
     if lost:
-        bsp = sorted(docs[i] or str(nodes[i].get("label") or i) for i in lost)[:3]
+        bsp = sorted(docs[i] or ausgabe_maskierung(cfg)(str(nodes[i].get("label") or i)) for i in lost)[:3]
         out.append(f"Graph: {len(lost)} Dokument-Knoten mit Entitäts-Kanten passen zu keiner indexierten Datei "
                    f"(Pfadformat oder Scope?) — Beispiel: {', '.join(bsp)}")
     if docs and (only_index or only_graph):
@@ -1644,12 +1816,14 @@ def cmd_check(root: Path, cfg: dict, a) -> bool:
     known = {}
     known_unex = {}
     fmt_alt = False
+    opt_diff: dict[str, str] = {}
     exists = db.exists()
     if exists:
         with contextlib.closing(connect(root, cfg)) as c:
             known = {p: s for p, s in c.execute("select path, sha from files")}
             known_unex = unextractable_entries(c)
             fmt_alt = bool(known or known_unex) and index_format(c) != INDEX_FORMAT
+            opt_diff = optionen_geaendert(c, cfg)   # ADR-015: gleiche Datei, andere Index-Optionen
     seen = {}
     unreadable = []
     for rel in walk(root, cfg, unreadable):
@@ -1675,19 +1849,22 @@ def cmd_check(root: Path, cfg: dict, a) -> bool:
     all_known = {**known, **{p: v.get("sha", "") for p, v in known_unex.items()}}
     present = retained(all_known, set(seen), unreadable)   # wie build: Unlesbares gilt nicht als entfernt
     removed = sorted(p for p in all_known if p not in present)
-    drift = bool(new_changed or removed or fmt_alt or unreadable)
+    drift = bool(new_changed or removed or fmt_alt or unreadable or opt_diff)
     if getattr(a, "json", False):
         print(json.dumps({"drift": drift, "index_exists": exists, "format_outdated": fmt_alt,
                           "counts": {"scope": len(seen), "indexed": len(known), "new_changed": len(new_changed),
                                      "removed": len(removed), "unreadable": len(unreadable)},
                           "new_changed": new_changed, "removed": removed, "unreadable": unreadable,
-                          "unextractable": still_unex},
+                          "unextractable": still_unex, "options_changed": list(opt_diff)},
                          ensure_ascii=False, indent=1))
         return drift
     if not exists:
         print(f"  Kein Index unter {db}.")
     if fmt_alt:
         print(f"  Indexformat veraltet (aktuell {INDEX_FORMAT}) — `build` baut den Index vollständig neu.")
+    if opt_diff:
+        print("  Index-Optionen geändert (" + ", ".join(f"{k}: {t}" for k, t in opt_diff.items())
+              + ") — `build` baut den Index vollständig neu.")
     print(f"Quellstand: {len(seen)} Dateien im Scope, Index: {len(known)} Dateien, "
           f"{len(new_changed)} neu/geändert, {len(removed)} entfernt"
           + (f", {len(still_unex)} nicht extrahierbar" if still_unex else ""))
@@ -1774,13 +1951,11 @@ def cmd_lint(root: Path, cfg: dict, a) -> bool:
             cutoff = time.mktime(time.strptime(since, "%Y-%m-%d"))
         except ValueError:
             raise WikitilaError(f"[lint] since ungültig (erwartet JJJJ-MM-TT): {since!r}")
-    hide = cfg["privacy"]["mask_secrets"]
+    mk = ausgabe_maskierung(cfg)
 
     def pruefe(rel: str, raw: str) -> dict:
         errors, notes = lint_text(raw, cfg)
-        if hide:
-            errors, notes = [mask(e) for e in errors], [mask(n) for n in notes]
-        return {"path": rel, "errors": errors, "notes": notes}
+        return {"path": rel, "errors": [mk(e) for e in errors], "notes": [mk(n) for n in notes]}
 
     if a.all:
         ergebnisse, ok, ausgenommen = [], 0, 0
@@ -1937,8 +2112,8 @@ def config_aus_vorgaben() -> str:
 def cmd_init(root: Path, a) -> dict:
     """Einrichtung in einem Ziel-Ordner, idempotent und für jede Plattform (die Installationslogik zog
     von install.sh hierher; das Skript ist seither dünne Hülle). Legt wikitila.toml (aus config.example.toml
-    neben dem Werkzeug) und ein leeres authority_register.json an, trägt .wikitila/ in die .gitignore eines
-    Git-Repos ein, baut den Index, gleicht ab und zeigt den Status."""
+    neben dem Werkzeug) und ein leeres authority_register.json an, trägt .wikitila/ und graphify-out/ in die
+    .gitignore eines Git-Repos ein, baut den Index, gleicht ab und zeigt den Status."""
     hier = Path(__file__).resolve().parent
     erg = {"ordner": str(root), "config_neu": False, "register_neu": False, "gitignore_neu": False}
     if not (root / "wikitila.toml").exists():
@@ -1952,14 +2127,19 @@ def cmd_init(root: Path, a) -> dict:
         (root / "authority_register.json").write_text(
             json.dumps(LEERES_REGISTER, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         erg["register_neu"] = True
-    # Der Index enthält Volltext: in Git-Repos .wikitila/ in die .gitignore aufnehmen (ADR-003)
+    # Der Index enthält Volltext: in Git-Repos .wikitila/ in die .gitignore aufnehmen (ADR-003). Dazu
+    # graphify-out/ (Graph-Cache, Laufprotokolle, gesicherte Rohantworten mit Dokumenttext, B-067): Bestandsordner
+    # holen den Eintrag über einen erneuten init-Lauf (idempotent) oder von Hand.
     gi = root / ".gitignore"
     if (root / ".git").exists():
         alt = gi.read_text(encoding="utf-8", errors="ignore") if gi.exists() else ""
-        if not any(zeile.strip() == ".wikitila/" for zeile in alt.splitlines()):
+        vorhanden = {zeile.strip() for zeile in alt.splitlines()}
+        fehlend = [(n, k) for n, k in ((".wikitila/", "LLM-Wikitila-Index (Volltext, nie committen)"),
+                                        ("graphify-out/", "LLM-Wikitila-Graph (Cache, Rohantworten, nie committen)"))
+                   if n not in vorhanden]
+        if fehlend:
             with open(gi, "a", encoding="utf-8") as f:
-                f.write(("" if not alt or alt.endswith("\n") else "\n")
-                        + "\n# LLM-Wikitila-Index (Volltext, nie committen)\n.wikitila/\n")
+                f.write(("" if not alt or alt.endswith("\n") else "\n") + "".join(f"\n# {k}\n{n}\n" for n, k in fehlend))
             erg["gitignore_neu"] = True
     cfg = load_cfg(root)
     if getattr(a, "json", False):
@@ -2096,6 +2276,9 @@ def doctor_befunde(root: Path, cfg: dict, a) -> list[dict]:
                 if fmt != INDEX_FORMAT:
                     add("befund", "FORMAT_VERALTET", f"Indexformat {fmt or 'alt'} ist veraltet (aktuell {INDEX_FORMAT}).",
                         "`build` baut den Index vollständig neu.")
+                for k, t in optionen_geaendert(c, cfg).items():   # ADR-015
+                    add("befund", "INDEX_OPTIONEN", f"Index-Optionen weichen ab ({k}: {t}).",
+                        "Die Index-Option wurde nach dem letzten Build geändert: `build` baut den Index vollständig neu.")
                 if not q("select count(*) from files"):
                     add("befund", "INDEX_LEER", "Der Index enthält keine Datei.",
                         "`build` ausführen; ist der Ordner leer, oder schließt die Ignore-Datei alles aus?")
@@ -2141,6 +2324,27 @@ def doctor_befunde(root: Path, cfg: dict, a) -> list[dict]:
         if os.name != "nt" and db.exists() and db.stat().st_mode & 0o077:
             add("hinweis", "INDEX_RECHTE", f"Die Indexdatei ist für andere lokale Nutzer lesbar (Modus "
                 f"{db.stat().st_mode & 0o777:04o}); sie enthält Volltext.", "`build` setzt den Modus 0600.")
+    # Register: `note` wirkt seit 0.7.0 nicht mehr als Such-Alias (ADR-014). Sagen, wo es vorher gewirkt hätte,
+    # damit ein Wort, das treffen soll, bewusst nach `aliases` wandert.
+    felder = [f for f in (cfg.get("authority") or {}).get("alias_fields", DEFAULTS["authority"]["alias_fields"])
+              if f in ALIAS_QUELLEN]
+    if "note" not in felder:
+        eintraege = 0
+        haeufig: dict[str, int] = {}
+        for m in ((cfg.get("_authority") or {}).get("meta") or {}).values():
+            ohne = (set(tokens(m.get("note") or "")) - set(m.get("alias_woerter") or ())
+                    - {w for g in m.get("alias_gruppen") or [] for w in g})
+            if ohne:
+                eintraege += 1
+                for w in ohne:
+                    haeufig[w] = haeufig.get(w, 0) + 1
+        if eintraege:
+            # Beispiele sind Wörter; reine Zahlen („11“, „2026“) sagen nichts über das Thema
+            top = [w for w, _ in sorted(haeufig.items(), key=lambda x: (-x[1], x[0])) if not w.isdigit()][:5]
+            add("hinweis", "REGISTER_NOTE_OHNE_WIRKUNG",
+                f"{eintraege} Register-Einträge: `note` enthält Wörter ohne Alias-Wirkung (z. B. {', '.join(top)}).",
+                "Das ist beabsichtigt: Es wirken nur id, scope und aliases. Soll eines der Wörter die kanonische "
+                "Datei heben, im Eintrag das Feld `aliases` setzen.")
     if getattr(a, "lint", False):   # Schreibseite: liest den Bestand, deshalb nur auf Wunsch
         lpats = [str(p) for p in (cfg.get("lint", {}).get("exclude") or [])]
         verstoesse = sum(1 for rel in walk(root, cfg)
@@ -2179,7 +2383,7 @@ def cmd_doctor(root: Path, cfg: dict, a) -> bool:
     fix = None
     if getattr(a, "fix", False):
         codes = {b["code"] for b in doctor_befunde(root, cfg, a)}
-        if codes & {"INDEX_FEHLT", "FORMAT_VERALTET", "CHUNKS_INKONSISTENT", "INDEX_BESCHAEDIGT"}:
+        if codes & {"INDEX_FEHLT", "FORMAT_VERALTET", "INDEX_OPTIONEN", "CHUNKS_INKONSISTENT", "INDEX_BESCHAEDIGT"}:
             fix = index_neu_aufbauen(root, cfg, a)
     bef = doctor_befunde(root, cfg, a)
     n_befund = sum(1 for b in bef if b["level"] == "befund")

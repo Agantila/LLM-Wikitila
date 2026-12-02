@@ -57,6 +57,7 @@ def rank_of(res: list[dict], expect: set[str]) -> int | None:
 
 
 KINDS = ("positiv", "authority", "coverage", "negativ")
+TYPEN = ("stichwort", "paraphrase", "aktueller-stand", "frontmatter")   # Feld `type`: Zusammensetzung des Katalogs (docs/validation)
 STATUS = {"belegt", "widersprüchlich", "belegt_gueltigkeit_unbestaetigt", "nicht_belegt"}
 ERKLAERUNGEN = ("nicht_im_index", "vokabular", "fenster", "ranking")
 LAENGEN = (5, 6, 7, 8, 9, 10)          # abstain_min_len
@@ -69,14 +70,19 @@ def norm_status(s: str) -> str:
     return "widersprüchlich" if s == "widerspruechlich" else s
 
 
-def load_catalog(path: str) -> list[dict]:
+def load_catalog(path: str, warnen: list | None = None) -> list[dict]:
     """Liest den Katalog und prüft kind, passage, answer und dass jeder Fall einen Suchbegriff hat
-    (sonst wäre `nicht_belegt` mit Exit 0 ein Bedienfehler als Antwortstatus). Fehler mit Datei und Zeile."""
+    (sonst wäre `nicht_belegt` mit Exit 0 ein Bedienfehler als Antwortstatus). Fehler mit Datei und Zeile.
+    `type` außerhalb von TYPEN ist eine Warnung (mit Zeile in `warnen`), kein Fehler: Fehlend oder leer bleibt erlaubt."""
     cases = W.jsonl_cases(path, {"q": str, "kind": str, "expect": list})
     for i, (ln, g) in enumerate(cases, 1):
         if g["kind"] not in KINDS:
             raise W.WikitilaError(f"{path}: Fall {i} ({g['q'][:40]!r}): kind {g['kind']!r} unbekannt "
                                   f"(erlaubt: {', '.join(KINDS)})")
+        typ = g.get("type")
+        if typ is not None and (not isinstance(typ, str) or (typ and typ not in TYPEN)):
+            if warnen is not None:
+                warnen.append({"zeile": ln, "q": g["q"], "type": typ})
         if "passage" in g and not (isinstance(g["passage"], list) and all(isinstance(x, str) for x in g["passage"])):
             raise W.WikitilaError(f"{path}: Fall {i}: passage muss eine Liste von Texten sein")
         if g.get("answer") is not None and norm_status(g["answer"]) not in STATUS:
@@ -405,6 +411,9 @@ def bericht(erg: dict, a) -> None:
     print("\n== Einordnung ==")
     print("Datei-Recall ist KEIN Nachweis für Antwortqualität. Passagen-Präsenz, "
           "Negativ-Abstention und Coverage sind die eigentlichen Vertrauensmetriken.")
+    if erg.get("unbekannte_typen"):
+        print(f"\nWarnung: {len(erg['unbekannte_typen'])} Fall/Fälle mit type außerhalb von {', '.join(TYPEN)} "
+              f"(Zeile {', '.join(str(u['zeile']) for u in erg['unbekannte_typen'])}) — gemessen, aber falsch etikettiert.")
 
 
 def main() -> None:
@@ -428,8 +437,12 @@ def main() -> None:
         if hasattr(s, "reconfigure"):
             s.reconfigure(encoding="utf-8")
     root = Path(a.root).resolve()
+    unbekannt: list[dict] = []   # Fälle mit `type` außerhalb der dokumentierten Werte: Warnung, wird gemessen
     try:
-        gold = load_catalog(a.catalog)
+        gold = load_catalog(a.catalog, unbekannt)
+        for u in unbekannt:
+            print(f"Warnung: {a.catalog}:{u['zeile']}: type {u['type']!r} ist keiner der dokumentierten Werte "
+                  f"({', '.join(TYPEN)}) — Fall «{u['q'][:40]}» wird gemessen", file=sys.stderr)
         if a.split:
             if not a.out_dir:
                 raise W.WikitilaError("--split braucht --out-dir (Ziel-Ordner für die beiden Teile)")
@@ -458,6 +471,7 @@ def main() -> None:
         erg = messen(c, cfg, gold, a)
     finally:
         c.close()
+    erg["unbekannte_typen"] = unbekannt
     failed = gate_kriterien(erg, a)
     if a.gate:
         erg["gate"] = {"bestanden": not failed, "verletzt": failed}

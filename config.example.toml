@@ -16,6 +16,10 @@ max_extracted_chars = 600000 # Zeichengrenze für extrahierten Text pro Office-/
 db = ".wikitila/index.db"   # Volltext-Index: in .gitignore des Ordners aufnehmen; build setzt den Modus 0600 (nur Eigentümer)
 max_chunk_chars = 450      # kleine Abschnitte nach Überschrift, liefern kurze Fundstellen
 min_chunk_chars = 40
+# Änderungen an max_chunk_chars, min_chunk_chars, corpus.max_extracted_chars oder frontmatter_fields wirken auf den
+# ganzen Bestand: build erkennt den Wechsel am gespeicherten Fingerabdruck (ADR-015) und baut vollständig neu;
+# check, status und doctor melden die Abweichung (options_changed, INDEX_OPTIONEN), solange das nicht geschah.
+frontmatter_fields = []    # weitere flache Frontmatter-Zeilen, die durchsuchbar sind (z. B. ["tags", "type"]); Opt-in (ADR-017)
 
 [rank]
 filename_boost = 0.004     # Treffer im Dateinamen
@@ -23,7 +27,8 @@ graph_weight = 0.05        # Nachbarn der besten Dateien (Bereich 0.05 bis 0.10 
 graph_top = 3
 rrf_k = 60
 confirmed_boost = 0.0175   # authority_confirmed: true im Register hebt die kanonische Datei bei Themen-Treffer auf
-                            # RRF-Spitzenniveau; unconfirmed (Vorschlag) bleibt beim einordnenden Bodenwert 0.015
+                            # RRF-Spitzenniveau; unconfirmed (Vorschlag) bleibt beim einordnenden Bodenwert 0.015.
+                            # Der Wert ist nicht am Katalog kalibriert: am eigenen Katalog messen und dann festlegen.
 stem_prefix = true         # "Anzeigen" findet "Anzeige": Wortstamm-Präfix bei Wörtern ab 7 Zeichen
 superseded_factor = 0.8    # Dateien mit superseded_by im Frontmatter rutschen nach hinten
 chunks_per_file = 1        # wie viele Chunk-Treffer je Datei in den Score eingehen; 1 gemessen am besten (3: MRR −0,08)
@@ -39,12 +44,12 @@ use_graphify = true        # Dokument-Entitäts-Kanten aus graphify-out/graph.js
 graphify_json = "graphify-out/graph.json"
 entity_max_docs = 40       # Entitäten, die in mehr Dokumenten vorkommen, sind Rauschen (Hubs)
 
-[embedding]                # AUS in der Vorgabe (ADR-016). Einschalten erst nach Messung am Golden Set.
+[embedding]                # AUS in der Vorgabe (ADR-001). Einschalten erst nach Messung am Golden Set.
 enabled = false
 model = "embeddinggemma:latest"
 url = "http://localhost:11434"
 
-[decision]                 # AUS in der Vorgabe (ADR-016). Bewertet die Top-k Fundstellen, mischt per RRF mit der bisherigen Rangfolge.
+[decision]                 # AUS in der Vorgabe (ADR-001). Bewertet die Top-k Fundstellen, mischt per RRF mit der bisherigen Rangfolge.
 enabled = false
 backend = "chat"           # "chat" = Ollama-Chatmodell (think=false, JSON-Schema); "systemone" = LAYA-Vertrag POST /v1/systemone (Frage vom Typ noul)
 model = ""                 # nur für backend "chat", z. B. "qwen3.5:4b"
@@ -55,10 +60,16 @@ chars = 400
 
 [privacy]
 mask_secrets = true        # Schlüssel und Passwörter erscheinen nie in Fundstellen (die Dateien bleiben auffindbar)
+mask_contacts = false      # Opt-in (ADR-016): E-Mail, Telefon und IBAN in Fundstellen ebenfalls maskieren. Vorgabe aus,
+                            # weil die Regeln Nummern im Inhalt (Bestellnummern, Daten) treffen können.
 
 [authority]
 enabled = true             # Authority-Register (kanonische Quelle, Ablösung, Freshness) anwenden
 register = ""              # Pfad zur authority_register.json relativ zum Ordner; leer = <ordner>/authority_register.json
+alias_fields = ["id", "scope", "aliases"]  # Registerfelder, die die kanonische Datei heben, wenn die Frage sie enthält.
+                                           # note ist Beleg und Begründung und wirkt nicht (ADR-014); nur auf Wunsch eintragen.
+alias_match = "wort"       # "wort" = ganzzahliger Begriff nach derselben Normalisierung wie die Suche.
+                           # "teilstring" = Verhalten vor 0.7.0, nur für Vergleichsmessung und Rückweg.
 
 [lint]                     # Schreibseite: wikitila.py lint prüft das Frontmatter neuer Dateien
 require = ["title", "description"]   # Pflichtfelder, flache Zeilen (der Index liest title/description/status/superseded_by)
