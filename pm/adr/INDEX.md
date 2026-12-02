@@ -19,3 +19,4 @@
 | [ADR-015](ADR-015-index-verarbeitungs-fingerabdruck.md) | Der Index merkt sich die Verarbeitungsoptionen und baut neu, wenn sie sich ändern | angenommen (2026-12-02) | 2026-12-01 |
 | [ADR-016](ADR-016-mask-contacts-opt-in.md) | Kontaktdaten maskieren nur auf ausdrückliches Opt-in (`mask_contacts`) | angenommen (2026-12-02) | 2026-12-01 |
 | [ADR-017](ADR-017-frontmatter-felder-opt-in.md) | Weitere Frontmatter-Felder werden nur auf Opt-in durchsuchbar (`frontmatter_fields`) | vorgeschlagen — als Messinstrument in 0.7.0 enthalten; Annahme oder Ablehnung als Vorgabe erst nach der Owner-Messung (E5) | 2026-12-01 |
+| [ADR-019](ADR-019-belegpruefung-freshness-und-cloud-grenze.md) | Schreibseitige Belegprüfung (`verify`), Menschen-Triage (`triage`), Aufnahme-Gate (`preflight`), Freshness-Vertrag und durchgängige Cloud-Grenze | angenommen (2026-12-02, E1–E8) | 2026-12-02 |
