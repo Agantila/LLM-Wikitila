@@ -6,8 +6,8 @@ Das Register beantwortet **„welche Datei ist für dieses Thema maßgeblich“*
 
 | Feld | Bedeutung | Pflicht |
 |---|---|---|
-| `id` | stabiler Schlüssel | ja |
-| `scope` | Thema/Begriff, den der Eintrag abdeckt (wird als Such-Alias genutzt) | ja |
+| `id` | stabiler Schlüssel; seine Wörter wirken als Such-Alias (ADR-014) | ja |
+| `scope` | Thema/Begriff, den der Eintrag abdeckt; seine Wörter wirken als Such-Alias (ADR-014) | ja |
 | `canonical` | maßgebliche Datei (Pfad relativ zum Ziel-Ordner) | ja |
 | `authority` | `canonical` · `working` · `reference` | ja |
 | `owner` | menschlicher Verantwortlicher | ja |
@@ -18,7 +18,8 @@ Das Register beantwortet **„welche Datei ist für dieses Thema maßgeblich“*
 | `status` | Frontmatter-`status` der kanonischen Datei | informativ |
 | `authority_confirmed` | `true` = Owner bestätigt; `false` = Vorschlag | ja |
 | `value` | Teilstrings des kanonischen Werts (für die antworttragende Passage); kompakte Werte wie „549/899/1.199“ werden in Einzelwerte zerlegt | empfohlen bei Ablösung |
-| `note` | Beleg, Wert, Begründung | empfohlen |
+| `aliases` | Liste von Wörtern oder Wortgruppen, die die kanonische Datei heben, wenn die Frage sie enthält (ADR-014): ein Wort trifft für sich, eine Wortgruppe nur vollständig | empfohlen |
+| `note` | Beleg, Wert, Begründung — wirkt **nicht** als Such-Alias (ADR-014) | empfohlen |
 
 ## Beispiel
 
@@ -36,15 +37,34 @@ Das Register beantwortet **„welche Datei ist für dieses Thema maßgeblich“*
   "status": "accepted",
   "authority_confirmed": true,
   "value": ["549"],
+  "aliases": ["Preise", "Konditionen", "Preisliste"],
   "note": "Aktuell 549 EUR; alte Fassung abgelöst."
 }
 ```
 
-**Wirkung:** Fragen mit Treffern in `preise_alt.md` werden auf `preise_aktuell.md` umgelenkt („überholt durch“), der Nachfolger erhält `kanonisch` und die Passage mit `549`. Trifft eine Frage ein Register-Thema (via `scope`), wird die kanonische Datei hochgezogen — das löst Terminologie-Mismatches („Such-Architektur“ ↔ Datei „Such-Schicht“).
+**Wirkung:** Fragen mit Treffern in `preise_alt.md` werden auf `preise_aktuell.md` umgelenkt („überholt durch“), der Nachfolger erhält `kanonisch` und die Passage mit `549`. Trifft eine Frage ein Register-Thema, wird die kanonische Datei hochgezogen — das löst Terminologie-Mismatches („Such-Architektur“ ↔ Datei „Such-Schicht“).
+
+## Such-Alias: Wort-Treffer (ADR-014)
+
+Die kanonische Datei wird gehoben, wenn die Frage ein **ganzes Wort** aus `id`, `scope` oder `aliases` des Eintrags enthält — normalisiert wie die Suche (Kleinbuchstaben, Bindestriche und Unterstriche trennen Wörter: `preise-produktlinie` ergibt `preise` und `produktlinie`). Eine Wortgruppe in `aliases` („Bai Jamjuree Schrift“) trifft nur, wenn **alle** ihre Wörter in der Frage stehen. Die Hebel sind `kanonisch (Thema im Register)` in `why` und `Register-Thema: <Datei> (Alias: <Wörter>)` in `trace.authority`.
+
+**Was seit 0.7.0 nicht mehr wirkt:** `note` (Beleg und Begründung, keine Suchoberfläche) und Teilstrings — `proj` trifft nicht mehr „Projekt“, `kosten` nicht mehr „Kostenaufstellung“. Vorher hob ein Wort nur aus `note` oder ein Treffer in einem Teil eines anderen Wortes die kanonische Datei **ohne jeden Texttreffer**, und aus `nicht_belegt` wurde `belegt`. `doctor` sagt mit `REGISTER_NOTE_OHNE_WIRKUNG`, welche Wörter aus `note` vorher gewirkt hätten; soll eines wirken, gehört es in `aliases`.
+
+Konfiguration in `wikitila.toml`:
+
+```toml
+[authority]
+alias_fields = ["id", "scope", "aliases"]  # Registerfelder mit Alias-Wirkung; note nur ausdrücklich
+alias_match = "wort"                       # "teilstring" = Verhalten vor 0.7.0, nur für Vergleichsmessung und Rückweg
+```
+
+**Übergang von 0.6.0:** Das Ranking und der Antwortstatus können sich ändern — Fragen, die nur über `note` oder einen Teilstring `belegt` waren, sind jetzt korrekt `nicht_belegt`. Vor dem Freigeben am eigenen Katalog messen (`validate_catalog.py`), und zwar mit und ohne `alias_match = "teilstring"`: Der Unterschied sind genau die Fälle, die vorher ohne Texttreffer als belegt galten. `aliases` ist neu: Einträge pflegen, wo ein Thema unter anderen Wörtern gesucht wird als in `scope` steht.
+
+**Bestätigte Einträge heben stärker (`confirmed_boost`).** Ein Eintrag mit `authority_confirmed: true` hebt die kanonische Datei bei Themen-Treffer auf das Niveau der RRF-Spitze; unbestätigte (Vorschläge) bleiben beim einordnenden Bodenwert. Der Wert (0,0175) ist **nicht am Katalog kalibriert**: am eigenen Katalog mit `--explain` prüfen, ob bestätigte Themen auf Rang 1 landen, bevor er als gegeben gilt.
 
 ## Validierung beim Laden
 
-Das Register wird beim Laden geprüft. Unlesbares JSON, eine fehlende `entries`-Liste, Einträge ohne `canonical`, ein `stale_after` außerhalb von `JJJJ-MM-TT` oder ein `supersedes`, das keine Liste ist, erzeugen einen `Hinweis` in `search` (Feld `warnings`) und `status`. Ungültige Einträge oder Felder werden übersprungen; die Suche läuft weiter. Ein stillschweigend ignoriertes Register gibt es nicht mehr.
+Das Register wird beim Laden geprüft. Unlesbares JSON, eine fehlende `entries`-Liste, Einträge ohne `canonical`, ein `stale_after` außerhalb von `JJJJ-MM-TT`, ein `supersedes`, das keine Liste ist, oder `aliases`, das weder Text noch Liste von Texten ist, erzeugen einen `Hinweis` in `search` (Feld `warnings`) und `status`. Ungültige Einträge oder Felder werden übersprungen; die Suche läuft weiter. Ein stillschweigend ignoriertes Register gibt es nicht mehr.
 
 ## Agentenregeln
 

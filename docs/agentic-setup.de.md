@@ -205,7 +205,7 @@ Antwortfelder: `results` (Datei, `heading`, `passages` = Originalpassagen, `scor
 
 - Fragenkatalog (JSONL, Schema: `docs/validation.de.md`) anlegen, mit `--split` in Kalibrierung und Holdout teilen und mit `python3 validate_catalog.py --root . --catalog <kalibrierung> --explain` messen (Datei-Recall, Passagen-Präsenz, Coverage/Negativ, Antwortstatus; verfehlte Fälle nach Klasse).
 - Ziele gehören zum Vault: Die erste Messung ist die Baseline, `--gate --min-r10 X --min-mrr Y` prüft sie. Schwellen für das Antwort-Tor mit `--sweep-gate` nur am Kalibrierungsteil wählen und am Holdout bestätigen.
-- Referenzwerte (historisch): R@10 1,00 · MRR 0,785 · Passagen 45 % · Abstention-Signal 8/8 · 18/18 Tests zum Messzeitpunkt. Der aktuelle Teststand steht in der CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) und in `pm/STATUS.md`. MRR liegt unter dem Ziel 0,80 (Backlog B-010).
+- Feste Messwerte gehören nicht in Doku oder Instruktionen: Sie altern bei jedem Lauf. Der aktuelle Stand der Werkzeugkette steht in der CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)), der des Owner-Katalogs in `pm/STATUS.md`; die Lehren aus den Messungen in `docs/validation.de.md`. MRR blieb in der Owner-Messung unter dem selbst gesetzten Ziel (Backlog B-010).
 - Datei-Recall ist **kein** Nachweis für Antwortqualität.
 
 ## 6. Wissensgraph (optional)
@@ -225,14 +225,16 @@ python3 wikitila_graph.py run --backend openai --url https://api.anbieter.de/v1 
     --extra-json '{"thinking": {"type": "disabled"}}' --allow-cloud
 ```
 
-`--allow-cloud` bestätigt, dass der Kopf jedes Dokuments den Rechner verlässt; ohne den Schalter endet der Aufruf mit Exit 2. `--dry-run` zeigt den Plan (Backend, Dokumente, geschätzte Dauer) ohne Aufruf. Reasoning-Modelle: Reasoning über `--extra-json` abschalten. Nachweis danach: `status` zeigt Entitäts-Zuordnungen > 0 und keinen Graph-Hinweis.
+`--allow-cloud` bestätigt, dass der Kopf jedes Dokuments den Rechner verlässt; ohne den Schalter endet der Aufruf mit Exit 2. `--dry-run` zeigt den Plan (Backend, Dokumente, Aufrufe ohne und mit `--window`, geschätzte Dauer) ohne Aufruf. Reasoning-Modelle: Reasoning über `--extra-json` abschalten (Tabelle je Anbieter in [Betrieb und Pflege](operations.de.md#wissensgraph-backend-und-lauf); die Felder sind anbieterspezifisch, erst mit `--limit 1` prüfen). Nachweis danach: `status` zeigt Entitäts-Zuordnungen > 0 und keinen Graph-Hinweis; `wikitila_graph.py stats` nennt die Graph-Zahlen; `wikitila_graph.py verify` sagt, ob die Entitäten des Graphen in den Dokumenten stehen. Lange Dokumente (Berichte, Protokolle) verlieren ohne `--window` ihren hinteren Teil — der Schalter ist Opt-in und am eigenen Bestand zu prüfen.
 
 ## 7. Fallstricke
 
 - Kein Vector Store für Korpora bis einige zehntausend Abschnitte (Embedding messbar unnötig).
 - Decision-Modelle sind **keine** Ranker/Antwort-Tore (gemessen schlechter) — höchstens Pflege-Lint-Kandidaten.
 - Negativ-Teststichwörter („Pinterest“, „Snapchat“ …) nie in indexierte Doku schreiben — danach sind sie im Korpus „vorhanden“ und die lexikalische Abstention erkennt sie nicht mehr.
-- Der Index enthält Volltext → `.wikitila/` bleibt in `.gitignore`.
+- Der Index enthält Volltext → `.wikitila/` bleibt in `.gitignore`. `graphify-out/` (Graph-Cache, Rohantworten mit Dokumenttext) ebenso — `init` trägt beide ein, Bestandsordner einmal `init` laufen lassen.
+- Bestands- und Messzahlen (Dateien, Knoten, Kanten, Katalogwerte) nicht in `AGENTS.md`/`CLAUDE.md` des Ziel-Ordners oder in Sitzungsnotizen als fester Wert festhalten: Sie altern bei jedem Lauf. Instruktionen verweisen auf den Live-Abruf (`status`, `graphify-out/GRAPH_REPORT.md`).
+- Eine geänderte Index-Option (`max_chunk_chars`, `min_chunk_chars`, `max_extracted_chars`, `frontmatter_fields`) wirkt erst mit dem nächsten `build`, der dann vollständig neu baut; `check`, `status` und `doctor` melden den Wechsel bis dahin (`options_changed`, `INDEX_OPTIONEN`).
 - `check` endet seit 0.5.0 mit Exit 1 bei Drift (vorher 0 und nur Text) — Skripte, die 0 erwarten, anpassen.
 - Versteckte Ordner sind seit 0.5.0 nicht im Index. Ein Generator-Ordner wie `.wikitila-parts/` fällt beim ersten `build` als „entfernt“ aus dem Index: ihn sichtbar anlegen oder in `[corpus] include_hidden` eintragen.
 - Office-Dateien (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf`) werden direkt indexiert, `.pdf` nur mit `pip install pypdf`. Fehlt pypdf, bleiben PDFs als „nicht extrahierbar“ gemeldet, ohne den Build zu stören; `check` bleibt dann für sie ohne Drift, bis sich die Datei ändert oder pypdf installiert wird.
@@ -255,6 +257,8 @@ LLM-Wikitila — Suche und Schreibpflicht in diesem Ordner
   Zeilen, description in Anführungszeichen (ein unquotierter Doppelpunkt bricht YAML); empfohlen
   status, type, tags. Nach dem Schreiben: wikitila.py --root . lint <datei>.
 - Dokument ist überholt: im Frontmatter superseded_by auf die Nachfolgerin setzen.
+- Bestands- und Graph-Zahlen (Dateien, Knoten, Kanten, Communities) gehören nicht in diese Datei —
+  sie altern bei jedem Lauf. Live: wikitila.py --root . status und graphify-out/GRAPH_REPORT.md.
 - Nie: Negativ-Teststichwörter in indexierte Doku schreiben; automatisch erzeugte Antworten
-  ungeprüft als neues Wissen zurückschreiben; .wikitila/ committen.
+  ungeprüft als neues Wissen zurückschreiben; .wikitila/ oder graphify-out/ committen.
 ```

@@ -43,8 +43,13 @@ Begründung: [ADR-001](pm/adr/ADR-001-verbindliche-designentscheidungen.md) und 
 - Das Antwort-Tor bleibt bei Vorgabe signalbasiert (ADR-005). Die Regel (`[rank] abstain_min_len`) ist Opt-in; Schwellen werden zur Vorgabe nur nach Kalibrierung und Holdout ([ADR-008](pm/adr/ADR-008-antwort-tor-opt-in.md)).
 - Der Graph-Aufbau läuft mit Ollama; ein Cloud-Backend nur mit `--allow-cloud`, Schlüssel nie auf der Kommandozeile ([ADR-009](pm/adr/ADR-009-graph-backend-openai-kompatibel.md)).
 - Ein Scope für Index und Graph: Versteckte Einträge (Name mit führendem Punkt) sind standardmäßig aus, `include_hidden` ist die Ausnahme ([ADR-011](pm/adr/ADR-011-ein-scope-versteckte-eintraege.md)).
+- Register-Alias ist ein Wort-Treffer über `id`, `scope` und `aliases`; `note` und Teilstrings wirken nie ([ADR-014](pm/adr/ADR-014-register-alias-wort-treffer.md)).
+- Der Index merkt sich die Verarbeitungsoptionen (`VERARBEITUNGSOPTIONEN`, `meta.processing`); ein Wechsel erzwingt den Vollneubau und ist signalisiert (`options_changed`, `INDEX_OPTIONEN`) bis er geschah ([ADR-015](pm/adr/ADR-015-index-verarbeitungs-fingerabdruck.md)).
+- Kontaktdaten maskiert nur `mask_contacts` (Opt-in, Vorgabe aus); `mask_secrets` bleibt Vorgabe an ([ADR-016](pm/adr/ADR-016-mask-contacts-opt-in.md)).
 
 ## 4. Gates (vor jedem Commit)
+
+Ein Aufruf für alle sechs Gates: `tools/gates.sh` (wählt den Interpreter wie `install.sh`: `PYTHON` → `python3` → `python` → `py -3`, geprüft auf ≥ 3.11 und sqlite3/FTS5; `--ohne-ruff` überspringt die statische Prüfung ausdrücklich und meldet ⚠️). Die Einzelbefehle:
 
 ```bash
 python3 -m unittest test_wikitila                     # alle grün (eine Gate-Datei, inkl. Graph-Tests mit Stubs)
@@ -86,7 +91,7 @@ type: decision | learning | pitfall | reference
 - Commits: `typ(bereich): kurz` (z. B. `fix(search): …`, `docs: …`, `pm: …`). Arbeit auf einem Branch, Merge per Pull Request. Committen und pushen nur auf ausdrücklichen Auftrag des Owners. Keine `Co-Authored-By`-Zeilen.
 - Versionen nach SemVer. Die Version steht in `wikitila.py` (`__version__`) und in `CHANGELOG.md`.
 - Fehler für Nutzer: `WikitilaError` mit verständlicher Meldung (Exit-Code 2), kein Traceback.
-- Wer ändert, was `build` aus einer unveränderten Datei erzeugt (`parse_doc`, `chunk_text`, Felder in `files`/`t`), erhöht `INDEX_FORMAT` in `wikitila.py` ([ADR-006](pm/adr/ADR-006-indexformat-version.md)).
+- Wer ändert, was `build` aus einer unveränderten Datei erzeugt (`parse_doc`, `chunk_text`, Felder in `files`/`t`), erhöht `INDEX_FORMAT` in `wikitila.py` ([ADR-006](pm/adr/ADR-006-indexformat-version.md)). Konfigurationsschlüssel, die dasselbe bestimmen, gehören in `VERARBEITUNGSOPTIONEN` ([ADR-015](pm/adr/ADR-015-index-verarbeitungs-fingerabdruck.md)) — sonst wirkten sie nur auf geänderte Dateien.
 - Neue Konfigurationsschlüssel immer in `DEFAULTS` und `config.example.toml` eintragen — `check_cfg` prüft Typen gegen `DEFAULTS` und warnt bei Unbekanntem.
 - Schwellen, Gewichte und Ziele nie am Katalog wählen, an dem sie gemessen werden: Kalibrierung und Holdout trennen (`validate_catalog.py --split`); Ranking-Änderungen am Owner-Katalog messen, nicht nur am Demo-Korpus.
 - Relative Pfade in Index und Graph sind immer POSIX (`/`), auf jedem Betriebssystem: Schreibseite `rel_posix()` in `wikitila_graph.py`, Leseseite normalisiert mit `src_norm()`.
@@ -95,7 +100,7 @@ type: decision | learning | pitfall | reference
 - Exit-Codes: 0 = ok · 1 = Prüfkriterium verletzt · 2 = Bedien- oder Umgebungsfehler · 130 = Abbruch. Mit `--json` steht auf stdout nur das Objekt; der Vertragstest `TestJsonContract` hält die Schlüsselmengen. Ein Befund nur im Text gilt als nicht signalisiert.
 - Optionale Komponenten (`wikitila_graph.py`) werden mit Stubs getestet — kein Graphify, kein Ollama, kein Netz. `run`, `build` und `bench` nie zum Testen im Repo-Ordner starten (sie schreiben `graphify-out/`).
 - Löschen und Lesefehler getrennt melden: `removed` nur für sicher fehlende Dateien, Unlesbares unter `unreadable`.
-- Die Doku trägt keine festen Testzahlen oder Messstände; sie verweist auf die CI und `pm/STATUS.md`.
+- Die Doku trägt keine festen Testzahlen oder Messstände; sie verweist auf die CI und `pm/STATUS.md`. Dasselbe gilt für Instruktionen, die ein Agent in einen Ziel-Ordner schreibt (`AGENTS.md`/`CLAUDE.md` dort): Bestands- und Messzahlen (Dateien, Knoten, Kanten, Katalogwerte) altern bei jedem Lauf — dort steht der Live-Abruf (`status`, `graphify-out/GRAPH_REPORT.md`), nicht die Zahl.
 
 ## 7. Wichtige Dateien
 
@@ -109,6 +114,7 @@ type: decision | learning | pitfall | reference
 | `test_wikitila_extract.py` | Synthetische Office-/PDF-Tests für `wikitila_extract.py`, von `test_wikitila.py` geladen |
 | `test_wikitila_graph.py` | Tests für `wikitila_graph.py` mit Stubs, von `test_wikitila.py` geladen |
 | `tools/bench.py` | Perf-Messung auf synthetischen Korpora (100 · 1.000 · 10.000 Dateien, `--mixed` für Office), zur Release-Checkliste |
+| `tools/gates.sh` | alle sechs Gates in einem Aufruf, Interpreterwahl wie `install.sh` |
 | `install.sh`, `wikitila`, `wikitila.cmd` | Installer (Hülle um `init`) und Wrapper, wählen den Interpreter selbst (`PYTHON` → `python3` → `python` → `py -3`) |
 | `pyproject.toml` | Python-Paket, vorbereitet und nicht veröffentlicht (Konsolen-Einstiege) |
 | `requirements-optional.txt` | gepinnte optionale Abhängigkeiten des Graphen |

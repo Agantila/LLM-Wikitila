@@ -14,7 +14,9 @@ Unter Windows heißt der Interpreter `python` oder `py -3` statt `python3` (sieh
 
 **Nach einem Upgrade von LLM-Wikitila** baut der erste `build` den Index einmal vollständig neu, wenn sich das Indexformat geändert hat (Meldung `Indexformat … → …: Vollneubau`, ADR-006). `status`, `check` und `doctor` melden ein veraltetes Format vorher. Ein Graph-Cache aus einer Version vor der Umstellung auf POSIX-Pfade und `rationale`-Knoten wird mit `wikitila_graph.py migrate-cache` berichtet und mit `--write` umgeschrieben (siehe [Installation](installation.de.md)). Wer Embedding nutzt, führt danach `embed` erneut aus. Nach dem Wechsel auf 0.5.0 zusätzlich: Im ersten `build`-Bericht die Zahl „entfernt“ prüfen — versteckte Ordner sind seither standardmäßig aus dem Scope (siehe unten).
 
-**Exit-Codes:** 0 = ok · 1 = Prüfkriterium verletzt: `check` hat Drift (neu, geändert, entfernt, veraltetes Format oder nicht lesbar), `lint` hat Verstöße, `doctor` hat einen Befund, `validate_catalog.py --gate` ist nicht bestanden, `wikitila_graph.py run` hat gescheiterte Dokumente · 2 = Bedien-, Konfigurations- oder Umgebungsfehler (Meldung `FEHLER: …`, kein Traceback), z. B. fehlender Index, eine Frage ohne Suchbegriff oder ein Cloud-Backend ohne `--allow-cloud`; in `wikitila_graph.py` ebenso (fehlendes Graphify, Dienst nicht erreichbar, Ordner nicht gefunden) · 130 = abgebrochen (Strg-C).
+**Nach dem Wechsel auf 0.7.0** baut der erste `build` ebenfalls vollständig neu (Indexformat 4 → 5: Beim Chunking entfällt nichts mehr). Dazu drei Dinge wissen: (1) Die Register-Alias-Regel ist ein Wort-Treffer (ADR-014) — ein Eintrag, der nur über `note` oder einen Teilstring in `scope` gefunden wurde, hebt seine kanonische Datei nicht mehr; wer das alte Verhalten vergleichen will, setzt `[authority] alias_match = "teilstring"`, und `doctor` sagt mit `REGISTER_NOTE_OHNE_WIRKUNG`, welche Wörter aus `note` vorher gewirkt hätten (siehe [Authority-Register](authority-register.de.md)). (2) `init` trägt jetzt auch `graphify-out/` in die `.gitignore` ein — Bestandsordner einmal `init` laufen lassen oder die Zeile von Hand ergänzen. (3) `check --json` und `status --json` haben den neuen Schlüssel `options_changed` (leer, solange die Index-Optionen mit dem letzten Build übereinstimmen).
+
+**Exit-Codes:** 0 = ok · 1 = Prüfkriterium verletzt: `check` hat Drift (neu, geändert, entfernt, veraltetes Format, geänderte Index-Optionen oder nicht lesbar), `lint` hat Verstöße, `doctor` hat einen Befund, `validate_catalog.py --gate` ist nicht bestanden, `wikitila_graph.py run` hat gescheiterte Dokumente · 2 = Bedien-, Konfigurations- oder Umgebungsfehler (Meldung `FEHLER: …`, kein Traceback), z. B. fehlender Index, eine Frage ohne Suchbegriff oder ein Cloud-Backend ohne `--allow-cloud`; in `wikitila_graph.py` ebenso (fehlendes Graphify, Dienst nicht erreichbar, Ordner nicht gefunden) · 130 = abgebrochen (Strg-C).
 
 **Änderung in 0.5.0:** `check` blieb bisher bei Drift bewusst bei Exit 0 und meldete ihn nur im Text. Jeder Aufrufer, der nur den Exit-Code kennt, hielt einen driftenden Index für gesund. Seit 0.5.0 gilt Exit 1 (ADR-007). Wer nur berichten will, hängt `|| true` an oder wertet `check --json` aus.
 
@@ -108,6 +110,33 @@ Läuft ein anderer `build` noch, wartet der Aufruf bis zu 30 s auf der Indexdate
 - **Nach Bedarf geladene Platzhalter laden beim Indexieren den ganzen Bestand herunter.** Bei OneDrive („Files On-Demand“) oder Google Drive im Streaming-Modus sind Dateien ohne lokalen Inhalt für den `build` trotzdem Dateien: Der erste Build holt sie alle — Traffic und Zeit bei großen Ordnern. Entweder den Ordner vorher vollständig lokal verfügbar machen („Immer auf diesem Gerät behalten“) oder das einplanen. Offline-Platzhalter scheitern beim Lesen und bleiben als letzter Indexstand im Index (siehe unten).
 - **Netzwerkordner (SMB, NFS) bauen langsam**: Jede Datei wird gelesen und gehasht. Für den Dauerbetrieb einen lokalen Ordner indexieren oder größere Intervalle wählen.
 
+## Index-Optionen ändern
+
+Vier Optionen bestimmen, was `build` aus einer **unveränderten** Datei macht: `[index] max_chunk_chars`, `[index] min_chunk_chars`, `[corpus] max_extracted_chars` und `[index] frontmatter_fields`. Ändert man eine davon, muss der ganze Bestand neu entstehen — der Hashvergleich allein merkt es nicht (ADR-015). Seit 0.7.0 speichert `build` diese Optionen im Index (`meta.processing`) und vergleicht beim Start:
+
+| Befehl | Verhalten |
+|---|---|
+| `build` | `Index-Optionen geändert (index.max_chunk_chars: 450 → 120): Vollneubau` auf stderr, danach ist alles neu; der nächste Build ist wieder inkrementell |
+| `check` | Drift (Exit 1), Zeile `Index-Optionen geändert (…) — build baut den Index vollständig neu`; `--json`: `options_changed: ["index.max_chunk_chars"]` |
+| `status` | `Hinweis: Index-Optionen weichen ab (index.max_chunk_chars: 450 → 120) — build baut ihn vollständig neu`; `--json`: `options_changed` |
+| `doctor` | Befund `INDEX_OPTIONEN` (Exit 1); `doctor --fix` baut neu |
+
+Scope-Optionen (`include_ext`, `extra_ignore`, `include_hidden`, Größengrenzen) heilen sich weiter selbst: Eine Datei, die neu in den Scope rückt, hat keinen Hash-Eintrag; eine, die herausfällt, wird entfernt. Wer Optionen nur für eine Messung ändert (`WIKITILA_CONFIG` auf eine eigene Config mit eigenem `[index] db`), bekommt zwei Indizes, die sich nicht in die Quere kommen.
+
+**Frontmatter-Felder durchsuchbar machen (Opt-in, ADR-017 „vorgeschlagen“).** `[index] frontmatter_fields = ["tags", "type"]` hängt die Werte dieser flachen Frontmatter-Zeilen an das durchsuchbare Titelfeld (BM25-Gewicht 6, wie `status` und `superseded_by`). Unbekannte Schlüssel werden ignoriert, Listen in Blöcken (`tags:` mit eingerückten `- `-Zeilen) bleiben außerhalb. Vorgabe ist leer; die Messung am eigenen Katalog (`validate_catalog.py`, einmal mit, einmal ohne) entscheidet, ob es an bleibt.
+
+## Zahlen live abrufen
+
+Bestands- und Graph-Zahlen (Dateien, Knoten, Kanten, Communities) altern bei jedem Lauf. Sie gehören nicht in Doku, `AGENTS.md` oder Sitzungsnotizen als fester Wert — dort steht der Abruf:
+
+| Frage | Abruf |
+|---|---|
+| Wie viele Dateien, Abschnitte, Kanten, Vektoren? | `python3 wikitila.py --root <ordner> status`; `status --json` für die Schlüssel (`files`, `chunks`, `link_edges`, `entity_assignments`, `vectors`, `built`, `hints`, `graph`, `options_changed`) |
+| Was ist im Scope, was ausgeschlossen? | `python3 wikitila.py --root <ordner> manifest --json` (dasselbe Objekt wie `.wikitila/source_manifest.json`) |
+| Wie groß ist der Graph? | `python3 wikitila_graph.py --root <ordner> stats` bzw. `stats --json` (`present`, `nodes`, `links`, `communities`, `documents`, `entities`, `by_file_type`, `by_relation`); ohne `graph.json` liefert es Nullen und Exit 0 |
+| Wie lief der letzte Graph-Lauf? | `graphify-out/GRAPH_REPORT.md` (Summary-Zeile) und `graphify-out/wikitila_run_summary.json` (`ok`, `fehlgeschlagen`, `roh_gesichert`, `docs_pro_s`, `fehler`) |
+| Stimmen die Entitäten des Graphen mit den Dokumenten überein? | `python3 wikitila_graph.py --root <ordner> verify` (siehe [Wissensgraph](#wissensgraph-backend-und-lauf)) |
+
 ## Versteckte Einträge im Scope
 
 Dateien und Ordner, deren Name mit einem Punkt beginnt (`.trash/`, `.obsidian/`, `.venv/`, `.github/`), sind seit 0.5.0 **standardmäßig außerhalb des Index** (ADR-011). Davor wurden sie indexiert: Eine gelöschte Obsidian-Notiz in `.trash/` erschien weiter in der Suche und antwortete als `belegt`. Graphify überspringt versteckte Einträge ohnehin — Index und Graph meinen seitdem denselben Bestand.
@@ -143,7 +172,7 @@ Der betroffene Teil des Index ist von unbekannter Frische: Fundstellen daraus mi
 python3 wikitila.py --root <ordner> init [--json]     # oder: ./install.sh <ordner> (wählt den Interpreter)
 ```
 
-`init` legt `wikitila.toml` an (aus `config.example.toml`; fehlt die Vorlage, aus den Vorgaben) und ein leeres `authority_register.json`, trägt `.wikitila/` in die `.gitignore` eines Git-Repos ein (genau einmal), baut den Index, gleicht ab (`check`) und zeigt den Status. Fehlt der Ziel-Ordner, wird er angelegt — als einziger Befehl, der das tut. Bleibt nach dem eigenen Build Drift (gleichzeitiger Schreiber), ist das kein Fehler der Einrichtung: `init` endet mit Exit 0 und sagt es. Mit `--json` liefert es ein Objekt mit `config_neu`, `register_neu`, `gitignore_neu`, `build`, `check`, `status`, `drift` und `hinweis`.
+`init` legt `wikitila.toml` an (aus `config.example.toml`; fehlt die Vorlage, aus den Vorgaben) und ein leeres `authority_register.json`, trägt `.wikitila/` und `graphify-out/` in die `.gitignore` eines Git-Repos ein (jeweils genau einmal; Bestandsordner holen den zweiten Eintrag über einen erneuten Lauf), baut den Index, gleicht ab (`check`) und zeigt den Status. Fehlt der Ziel-Ordner, wird er angelegt — als einziger Befehl, der das tut. Bleibt nach dem eigenen Build Drift (gleichzeitiger Schreiber), ist das kein Fehler der Einrichtung: `init` endet mit Exit 0 und sagt es. Mit `--json` liefert es ein Objekt mit `config_neu`, `register_neu`, `gitignore_neu`, `build`, `check`, `status`, `drift` und `hinweis`.
 
 **Indexdatei nur für den Eigentümer.** Sie enthält Volltext. `build` setzt ihren Modus auf POSIX-Systemen auf 0600 (nur Eigentümer lesbar), neue Dateien still, vorhandene mit einmaligem Hinweis. Unter Windows gibt es keinen Dateimodus; dort schützt die Zugriffssteuerung des Ordners.
 
@@ -156,7 +185,7 @@ python3 wikitila.py --root <ordner> doctor [--deep] [--fix] [--lint] [--json]
 ```
 
 - **Stufen:** `BEFUND` heißt handeln (Exit 1), `Hinweis` nur wissen (Exit 0).
-- **`--deep`** ergänzt `PRAGMA integrity_check` (langsam auf großen Indizes). **`--fix`** baut einen fehlenden, veralteten oder beschädigten Index sauber neu, bevor erneut geprüft wird. **`--lint`** prüft zusätzlich die Schreibseite (liest den Bestand).
+- **`--deep`** ergänzt `PRAGMA integrity_check` (langsam auf großen Indizes). **`--fix`** baut einen fehlenden, veralteten, beschädigten oder mit anderen Index-Optionen gebauten Index sauber neu, bevor erneut geprüft wird. **`--lint`** prüft zusätzlich die Schreibseite (liest den Bestand).
 - **`--json`** liefert `ok`, `python`, `sqlite` und `findings` mit `level`, `code`, `message`, `hint` je Befund (bei `--fix` zusätzlich `fix`). Die `code`-Werte sind stabil und für Automation gedacht.
 
 | Code | Stufe | Bedeutung | Nächster Schritt |
@@ -171,11 +200,13 @@ python3 wikitila.py --root <ordner> doctor [--deep] [--fix] [--lint] [--json]
 | `INDEX_FEHLT` | Befund | kein Index | `build` oder `doctor --fix` |
 | `INDEX_LEER` | Befund | Index ohne Datei | `build`; Scope prüfen |
 | `FORMAT_VERALTET` | Befund | Indexformat veraltet | `build` |
+| `INDEX_OPTIONEN` | Befund | Index-Optionen weichen vom letzten Build ab (ADR-015) | `build` oder `doctor --fix` |
 | `CHUNKS_INKONSISTENT` | Befund | Zuordnung der Abschnitte beschädigt | `doctor --fix` |
 | `INDEX_BESCHAEDIGT` | Befund | SQLite meldet Schaden (mit `--deep`) | `doctor --fix` |
 | `INDEX_UNLESBAR` | Hinweis | beim letzten Build nicht Lesbares | Ursache beheben, `build` |
 | `INDEX_RECHTE` | Hinweis | Indexdatei für andere lesbar (POSIX) | `build` setzt 0600 |
 | `REGISTER_PFAD_FEHLT` | Hinweis | Register-Pfad ohne Datei im Index | Pfad im Register korrigieren |
+| `REGISTER_NOTE_OHNE_WIRKUNG` | Hinweis | `note` enthält Wörter, die seit 0.7.0 nicht mehr als Alias wirken (ADR-014) | soll eines wirken: `aliases` im Eintrag setzen |
 | `GRAPH_PFADE`, `GRAPH_SCOPE` | Hinweis | Graph und Index weichen ab | `migrate-cache`, `run`, Scope angleichen |
 | `GRAPH_UNLESBAR` | Befund | `graph.json` beschädigt | `wikitila_graph.py build` |
 | `LINT_VERSTOSSE` | Hinweis | (nur `--lint`) Dateien verletzen den Schreib-Vertrag | `lint --all` |
@@ -191,8 +222,8 @@ Mit `--json` steht auf stdout **nur das JSON-Objekt**; Warnungen und Hinweise ge
 |---|---|
 | `search --json` | `results` (je Treffer Datei, `heading`, `passages`, `score`, `why`), `answer_status`, `superseded_in_results`, `resolved_by_authority`, `unmatched_terms`, `top1_missing_terms`, `term_coverage`, `uncovered`, `uncovered_hint`, `trace`, `bm25_top`, `note`, `warnings`, `ms` |
 | `build --json` | `format`, `version`, `full_rebuild` (wahr bei formatbedingtem Vollneubau), `files`, `changed`, `removed` (Liste), `unreadable` (Liste), `unextractable` (Liste `[{path, reason}]`), `chunks`, `link_edges`, `entity_assignments`, `seconds` |
-| `check --json` | `drift`, `index_exists`, `format_outdated`, `counts` (`scope`, `indexed`, `new_changed`, `removed`, `unreadable`), `new_changed`, `removed`, `unreadable`, `unextractable` (vollständige Listen) |
-| `status --json` | `version`, `index_format`, `format_current`, `built`, `files`, `chunks`, `link_edges`, `entity_assignments`, `vectors`, `hints` (Liste der Hinweise, zusätzlich als Text), `graph` mit `present`, `documents`, `entity_edges`, `resolved_entity_edges`, `only_index`, `only_graph` (bei unlesbarer `graph.json` sind die Zahlen `null`) |
+| `check --json` | `drift`, `index_exists`, `format_outdated`, `options_changed` (Schlüssel der geänderten Index-Optionen, seit 0.7.0), `counts` (`scope`, `indexed`, `new_changed`, `removed`, `unreadable`), `new_changed`, `removed`, `unreadable`, `unextractable` (vollständige Listen) |
+| `status --json` | `version`, `index_format`, `format_current`, `built`, `files`, `chunks`, `link_edges`, `entity_assignments`, `vectors`, `hints` (Liste der Hinweise, zusätzlich als Text), `graph` mit `present`, `documents`, `entity_edges`, `resolved_entity_edges`, `only_index`, `only_graph` (bei unlesbarer `graph.json` sind die Zahlen `null`), `options_changed` (seit 0.7.0) |
 | `manifest --json` | das Manifest-Objekt, dasselbe das `manifest` als `.wikitila/source_manifest.json` schreibt; `totals.excluded_hidden` seit 0.5.0 |
 | `init --json` | `ordner`, `config_neu`, `register_neu`, `gitignore_neu`, `build`, `check`, `status`, `drift`, `hinweis` |
 | `doctor --json` | `ok`, `python`, `sqlite`, `findings` (je Befund `level`, `code`, `message`, `hint`), bei `--fix` zusätzlich `fix` |
@@ -219,9 +250,24 @@ python3 wikitila_graph.py run --dry-run --backend openai --url … --allow-cloud
 | `--allow-cloud` | bestätigt ausdrücklich, dass Dokumentköpfe den Rechner verlassen |
 
 - **Datenschutzsperre:** Ein Host außerhalb von localhost verlangt `--allow-cloud`, sonst Exit 2 — bevor ein Dokument den Rechner verlässt. Mit Cloud-Backend gilt Graphifys strenge Regel für sensible Dateinamen (token, secret, password, credential bleiben draußen). Der Inhalt wird nicht geprüft.
-- **Reasoning-Modelle** verbrauchen das Token-Budget im Denkteil und liefern dann kein JSON. Mit `--extra-json` abschalten. Beobachtet in einer Partnerinstallation: ohne Umschaltung leere Antworten, mit `thinking: disabled` 0 Fehler bei 740 Dokumenten (ein Anbieter, ein Lauf).
+- **Reasoning-Modelle** verbrauchen das Token-Budget im Denkteil und liefern dann kein JSON. Mit `--extra-json` abschalten. Beobachtet in einer Partnerinstallation: ohne Umschaltung leere Antworten, mit `thinking: disabled` 0 Fehler bei 740 Dokumenten (ein Anbieter, ein Lauf). Seit 0.7.0 sagt die Fehlermeldung selbst, wenn das Token-Budget vermutlich ins Reasoning ging („leer; N completion_tokens, M Zeichen Reasoning — …“), und die Rohantwort liegt zur Diagnose in `graphify-out/wikitila_fehlgeschlagen.jsonl` (siehe unten).
+
+| Anbieter-Art | Feld in `--extra-json` | Gilt für |
+|---|---|---|
+| Qwen-/vLLM-artige Server | `{"chat_template_kwargs": {"enable_thinking": false}}` | Ollama-fremde OpenAI-kompatible Server mit Qwen-Template |
+| Qwen3 auf manchen Servern | `{"enable_thinking": false}` | Server, die den Schalter oberhalb annehmen |
+| OpenAI-kompatible mit Reasoning-Stufen | `{"reasoning_effort": "minimal"}` (oder `"none"`, wo angeboten) | Modelle mit einstellbarer Denktiefe |
+| Anthropic-kompatible Proxys | `{"thinking": {"type": "disabled"}}` | Proxy, der den Thinking-Block durchreicht |
+| Ollama | `think: false` (setzt das Werkzeug selbst) | lokal, kein `--extra-json` nötig |
+
+**Nicht verifiziert:** Diese Tabelle stammt aus Dokumentationswissen, nicht aus einem Lauf. Die Felder sind anbieterspezifisch; strenge APIs lehnen unbekannte Felder mit HTTP 400 ab. Vor einem großen Lauf mit `--limit 1` prüfen, ob das Feld angenommen wird und die Antwort JSON enthält.
+
 - **Robustheit:** Bis zu drei Versuche je Dokument. Timeout, Verbindungsfehler, HTTP 429 und 5xx mit Wartezeit (2 s, 8 s); ungültiges JSON einmal mit Anweisung reparieren; andere HTTP-Fehler nicht wiederholen. Die Extraktion wird an das Schema angepasst (Listen kappen, Einträge ohne Namen verwerfen), statt ganz zu scheitern.
-- **Nachweis:** `graphify-out/wikitila_run_summary.json` hält Backend, Modell, Zähler, Durchsatz und Fehler je Dokument (`art`: `kein_json`, `http_429`, `timeout`, `verbindung` …). `--dry-run` nennt Dokumente, Aufrufe und eine geschätzte Dauer nach dem letzten Lauf.
+- **Nachweis:** `graphify-out/wikitila_run_summary.json` hält Backend, Modell, Zähler, Durchsatz und Fehler je Dokument (`art`: `kein_json`, `http_429`, `timeout`, `verbindung` …); seit 0.7.0 auch `roh_gesichert`. `--dry-run` nennt Dokumente, Aufrufe (ohne und mit `--window`) und eine geschätzte Dauer nach dem letzten Lauf.
+- **Roh-Sicherung gescheiterter Antworten.** Endet ein Dokument endgültig mit `kein_json`, hängt `run` eine Zeile an `graphify-out/wikitila_fehlgeschlagen.jsonl`: `path`, `versuch`, `modell`, `art`, `zaehl` (Token-Zählwerte), `reasoning_zeichen` (Länge eines Denkteils, falls die Antwort einen trägt), `text_anfang` (höchstens 2 000 Zeichen, für höchstens 50 Antworten je Lauf), `zeit`. Die Datei wird im Sammel-Thread geschrieben, nicht in den Workern, und von Lauf zu Lauf fortgeschrieben — bei Bedarf löschen. Sie gehört wie der Cache zum lokalen Ordner und kann Dokumenttext enthalten (nicht committen; `init` trägt `graphify-out/` in die `.gitignore` ein).
+- **Lange Dokumente fensterweise (`--window`, Opt-in).** Ohne Schalter extrahiert `run` nur den Kopf eines Dokuments (`MAX_CHARS`, plus die Überschriften des Rests) — ein langer Bericht verliert seinen hinteren Teil. Mit `--window` wird der vollständige Text an Leerzeilen in Fenster geteilt, je Fenster ein Aufruf (Kopfzeile `Titel: … (Fenster i von n)`), und die Ergebnisse zu **einem** Cache-Eintrag zusammengeführt (`summary` vom ersten Fenster mit Text, Entitäten nach Name und Typ, Relationen nach Quelle, Ziel und Relation dedupliziert, mit denselben Kappen wie ein Einzelaufruf). Scheitert ein Fenster endgültig, scheitert das Dokument ohne halben Eintrag; der Lauf ist über den Cache fortsetzbar. Einträge aus Fensterung tragen `"window": true`; mit `--window` gelten ältere Einträge ohne das Merkmal als offen und werden erneut extrahiert — der erste Lauf mit `--window` wiederholt also den ganzen Bestand. Das Verhalten eines echten Modells über Fenstergrenzen ist **nicht verifiziert**: erst nach einem Prüflauf (`--limit` an einer Handvoll langer Dokumente, dann `verify`) freigeben.
+- **`stats` — Kennzahlen ohne Graphify.** `python3 wikitila_graph.py --root <ordner> stats [--json]` zählt `graph.json`: Knoten, Kanten, Communities, Dokumente, Entitäten, verteilt nach `file_type` und Relation. Fehlt `graph.json`: Nullen und Exit 0 (der Graph ist optional). Unlesbar: Meldung, Exit 2.
+- **`verify` — Cache gegen die Dokumente (nur berichtend, Exit 0).** `python3 wikitila_graph.py --root <ordner> verify [--json] [--verbose]` liest jeden Cache-Eintrag und den **vollständigen** Quelltext, ohne Modell und ohne Graphify. Eine Entität ist `supported`, wenn jedes Wort ihres Namens mit Wortgrenze im Text steht, sonst `absent` (das Modell hat sie hineininterpretiert). Eine Relation zwischen zwei Entitäten ist `supported`, wenn beide vorhanden sind und je ein Vorkommen höchstens 300 Zeichen auseinander liegt, `unsupported`, wenn beide da, aber nie nahe beieinander stehen, und `absent`, wenn eine fehlt. Der Text nennt die Zählungen und die zehn häufigsten `absent`-Namen; `--json` liefert `dokumente`, `unlesbar`, `entitaeten` (`supported`, `absent`), `relationen` (`supported`, `unsupported`, `absent`) und `absent_beispiele`; `--verbose` listet alles je Dokument. Ein hoher `absent`-Anteil heißt: anderes Modell, kürzere Fenster oder der Bestand passt nicht zum Cache (alter Cache nach Umzug — `migrate-cache`).
 
 ## Schreibseite: generierte Dateien und Workflow-Status
 
@@ -249,18 +295,23 @@ python3 wikitila_graph.py run --dry-run --backend openai --url … --allow-cloud
 | `Nicht lesbar: N …` (check) | dasselbe aus Sicht des Abgleichs | wie oben |
 | `N Datei(en)/Ordner beim letzten Build nicht lesbar` (search) | dasselbe aus Sicht der Suche | Fundstellen daraus am Original prüfen; Ursache beheben, `build` |
 | Fundstellen zeigen Passwörter | `mask_secrets` aus | `[privacy] mask_secrets = true` |
+| `Index-Optionen geändert (index.max_chunk_chars: 450 → 120)` (build, check, status) | `[index]`- oder `[corpus]`-Option nach dem letzten Build geändert; der Bestand wäre unverändert weitergelaufen | `build` baut vollständig neu (einmalig); wer die Änderung nur messen will: eigene Config über `WIKITILA_CONFIG` mit eigenem `[index] db` |
+| Fundstellen zeigen Telefonnummern oder E-Mail-Adressen | `mask_contacts` ist Vorgabe aus (Fehlalarmrisiko auf Nummern im Inhalt) | `[privacy] mask_contacts = true`, wenn der Ordner Kontaktdaten trägt und Ausgaben weitergegeben werden |
 | Entitäts-Zuordnungen 0 | `graph.json` nicht neu gebaut | erst `wikitila_graph.py build`, dann `wikitila.py build` |
 | Entitäts-Zuordnungen auffällig niedrig (im Verhältnis zu den Dokument-Knoten) | Graph-Pfade passen nicht zum Index (alter Cache) oder Scope weicht ab | `status` oder `doctor` lesen (Graph-Hinweise), dann die folgenden zwei Zeilen |
 | `Graph: N Dokument-Knoten mit Entitäts-Kanten passen zu keiner indexierten Datei (Pfadformat oder Scope?) — Beispiel: …` (status) | Der Graph kennt Dokumente, die der Index nicht führt: Alter Cache mit Backslash-Pfaden oder Scope-Abweichung | `wikitila_graph.py migrate-cache` (berichtet), bei Befund `--write`, dann `wikitila_graph.py build` und `wikitila.py build`; sonst Scope prüfen (`.graphifyignore`, versteckte Ordner) |
 | `Graph und Index weichen ab: N indexierte Dateien ohne Dokument-Knoten im Graph (noch nicht extrahiert?), M Dokument-Knoten ohne Index-Datei (gelöscht, ignoriert oder versteckt?)` (status) | Graph und Index decken nicht denselben Bestand | noch nicht extrahierte Dateien: `wikitila_graph.py run`; sonst Scope angleichen |
-| `FERTIG n ok, m fehlgeschlagen, … — erste Ursache: … — Details in graphify-out/wikitila_run.log` (Exit 1) | Graph-Lauf: Dokumente sind gescheitert (Dienst gestoppt, Modell fehlt, kein JSON, HTTP-Fehler) | erste Ursache und `art` in `wikitila_run_summary.json` lesen; Lauf neu starten (setzt fort) |
+| `FERTIG n ok, m fehlgeschlagen, … — erste Ursache: … — Details in graphify-out/wikitila_run.log, Rohantworten in graphify-out/wikitila_fehlgeschlagen.jsonl` (Exit 1) | Graph-Lauf: Dokumente sind gescheitert (Dienst gestoppt, Modell fehlt, kein JSON, HTTP-Fehler) | erste Ursache und `art` in `wikitila_run_summary.json` lesen; bei `kein json … completion_tokens … Zeichen Reasoning` das Reasoning per `--extra-json` abschalten (Tabelle oben); Lauf neu starten (setzt fort) |
+| `kein JSON in der Antwort (…)` bei vielen Dokumenten, `verify` meldet viele `absent` | Reasoning-Modell oder zu kleine Fenster | `--extra-json` je Anbieter (Tabelle oben), `--limit 1` probieren; bei `--window` größere Fenster oder anderes Modell |
 | Graphify: `… has invalid file_type 'concept' - must be one of ['code','document','image','paper','rationale']` | Graph-Cache aus der Zeit vor der Umstellung: Entitäts-Knoten tragen noch `file_type: concept` | `wikitila_graph.py migrate-cache --write`, dann `wikitila_graph.py build` und `wikitila.py build` |
 
 ## Sicherheit
 
 - Der Index (`.wikitila/index.db`) enthält Volltext (unmaskiert) — wer ihn weitergibt, gibt Inhalte weiter. `.wikitila/` gehört in die `.gitignore` des Ziel-Ordners; `init` trägt es dort ein, wenn der Ordner ein Git-Repo ist. Auf POSIX ist die Datei nur für den Eigentümer lesbar (Modus 0600).
+- `graphify-out/` (Graph-Cache, `GRAPH_REPORT.md`, Laufprotokolle, `wikitila_run_summary.json`, gesicherte Rohantworten) enthält ebenfalls Dokumenttext: der Cache die Extrakte mit Zusammenfassungen, `wikitila_fehlgeschlagen.jsonl` den Anfang der Modellantwort. `init` trägt auch diesen Ordner in die `.gitignore` ein (seit 0.7.0); Bestandsordner einmal `init` laufen lassen. Von der Synchronisation ausschließen wie `.wikitila/`.
 - Maskiert werden alle Textfelder der Ausgabe: Passagen, Überschriften, Titel, Entitäts-Labels in `why`.
-- **Was `mask_secrets` abdeckt — und was nicht.** Maskiert werden heuristisch Schlüssel und Passwörter: Muster wie `sk-…`, `AKIA…`, GitHub- und Slack-Token, `passwort: …`, `token = …`, `api_key: …` sowie sehr lange alphanumerische Zeichenketten. **Nicht** maskiert werden E-Mail-Adressen, Telefonnummern und weitere personenbezogene Daten (Namen, Adressen, Kundenbezüge): Sie stehen als Volltext im Index und erscheinen unverändert in Passagen, Überschriften und Titeln. Wer solche Daten im Ordner hat, muss das bei der Weitergabe von Ausgaben bedenken — an Agenten, in Chats oder an Cloud-Modelle. Secrets und Kontaktdaten gehören nicht in Markdown.
+- **Was `mask_secrets` abdeckt — und was nicht.** Maskiert werden heuristisch Schlüssel und Passwörter: Muster wie `sk-…`, `AKIA…`, GitHub- und Slack-Token, `passwort: …`, `token = …`, `api_key: …` sowie sehr lange alphanumerische Zeichenketten. **Nicht** maskiert werden Namen, Adressen und Kundenbezüge: Sie stehen als Volltext im Index und erscheinen unverändert in Passagen, Überschriften und Titeln. Wer solche Daten im Ordner hat, muss das bei der Weitergabe von Ausgaben bedenken — an Agenten, in Chats oder an Cloud-Modelle. Secrets und Kontaktdaten gehören nicht in Markdown.
+- **Kontaktdaten auf Wunsch (`mask_contacts`, Opt-in, ADR-016).** `[privacy] mask_contacts = true` maskiert zusätzlich E-Mail-Adressen, Telefonnummern und IBANs in allen Textausgaben (`[maskiert]`, die Datei bleibt auffindbar, der Index unmaskiert). Die Regeln sind bewusst zurückhaltend, damit kein Beleg verschwindet: Telefon braucht 7 bis 15 Ziffern mit führender `0`, `+` oder `(`` und ein Trennzeichen (kein Datum, keine Preiskette wie `549/899/1.199`, kein Jahresbereich), IBAN braucht eine stimmige Prüfziffer. Telefonnummern ohne führende Null oder Plus (z. B. US-Nummern wie `555-0132`) und reine Ziffernfolgen ohne Trennzeichen werden **nicht** erkannt. Vorgabe ist aus, weil die Regeln Nummern im Inhalt treffen können; die Entscheidung gehört zum Ordner.
 - Symlinks, die aus dem Ordner herausführen (oder ins Leere zeigen), werden nicht indexiert und im Manifest als `symlink_outside_root` gezählt. Symlinks innerhalb des Ordners bleiben erlaubt.
 - Dateien über 600.000 Bytes werden übersprungen (vor dem Lesen geprüft; `build`, `check` und `manifest` zählen gleich). Versteckte Einträge sind standardmäßig aus dem Scope.
 - Lesebefehle (`search`, `coverage`, `eval`, `embed`, `status`, `doctor`) legen keinen Index an, und ein nicht vorhandener `--root` wird nicht angelegt (Ausnahme: `init`): Fehlt er oder ist er leer, endet der Aufruf mit Exit-Code 2 statt mit einem scheinbaren `nicht_belegt`. Eine Frage ohne Suchbegriff endet ebenfalls mit Exit 2.

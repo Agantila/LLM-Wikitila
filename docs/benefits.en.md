@@ -1,6 +1,6 @@
 # Evidence-Backed Benefits (English)
 
-Comparison of LLM-Wikitila with a **pure graph rack (GraphRAG)** and a **pure link search** — every benefit with a measurement from the AGANTILA vault (50-question catalog, state 2026-11-14).
+Comparison of LLM-Wikitila with a **pure graph rack (GraphRAG)** and a **pure link search** — every benefit with a measurement from the AGANTILA vault (50-question catalog, state 2026-11-14, LLM-Wikitila 0.1.0; not reproducible from the repo, see [Validation](validation.en.md)).
 
 ## Baseline
 

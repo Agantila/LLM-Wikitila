@@ -12,7 +12,7 @@ Die Abnahme läuft über einen **selbst angelegten Fragenkatalog** (JSONL), geme
 | Feld | Bedeutung |
 |---|---|
 | `q` | die Frage |
-| `type` | `stichwort` · `paraphrase` · `aktueller-stand` |
+| `type` | Art der Frage: `stichwort` · `paraphrase` · `aktueller-stand` · `frontmatter` (Antwort nur über `status`/`description` erreichbar). Fehlt das Feld oder ist es leer, gilt das als erlaubt; ein anderer Wert ist eine Warnung mit Zeile (`unbekannte_typen` im `--json`) — der Fall wird gemessen, ist aber falsch etikettiert |
 | `kind` | `positiv` · `authority` · `coverage` · `negativ` |
 | `expect` | erwartete Antwortdateien (Pfade relativ zum Ordner) |
 | `passage` | exakte Teilstrings, die in der ausgelieferten Passage stehen müssen |
@@ -59,7 +59,7 @@ python3 validate_catalog.py --root . --catalog golden_catalog.jsonl --gate --min
 - `--min-r10 X` (Vorgabe 1.00): Datei-Recall@k muss X erreichen.
 - `--min-mrr X` (Vorgabe: keine Prüfung): MRR muss X erreichen.
 - Der Weg: Die erste Messung ist die Baseline des Vaults. Ziele festhalten (im Katalog-Ordner oder in der Doku des Vaults) und bei jeder Änderung gegen die Baseline messen, nicht gegen eine feste Zahl für alle Vaults.
-- `--json` liefert alle Werte als ein Objekt (mit `--gate` auch `gate` mit `bestanden` und `verletzt`), für Verläufe und Automation.
+- `--json` liefert alle Werte als ein Objekt (mit `--gate` auch `gate` mit `bestanden` und `verletzt`; dazu `unbekannte_typen`, die Liste der Fälle mit unbekanntem `type`), für Verläufe und Automation.
 
 ## Katalog teilen: Kalibrierung und Holdout
 
@@ -99,24 +99,22 @@ python3 validate_catalog.py --root . --catalog golden_catalog.kalibrierung.jsonl
 
 Der Sweep trifft dieselbe Entscheidung wie die Regel im Suchpfad; ein Test hält beide gleich. Vorgabe werden nur Zellen ohne Fehl-Abstention, und nur nach Bestätigung am Holdout. Bis dahin bleibt der Default aus, und Agenten lesen `unmatched_terms` und `term_coverage`.
 
-## Referenz-Messwerte (AGANTILA-Vault, 50-Fälle-Katalog)
+## Referenzmessung und Reproduzierbarkeit
 
-| Ebene | Wert |
-|---|---|
-| Datei-Recall | R@10 **1,00**, MRR 0,785, p95 ~35 ms |
-| Passagen-Präsenz (Top-1, volle Passagen) | 45 % |
-| Abstention-Signal auf Negativ-Fällen | 8/8 |
-| Unit-Tests | 18/18 zum Messzeitpunkt; der aktuelle Stand steht in der CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) und in `pm/STATUS.md` |
+Feste Messwerte eines privaten Vaults (Recall, MRR, Latenz, Passagen-Quote, Testzahl zum Messzeitpunkt) stehen nicht in dieser Doku: Sie gelten nur für den Korpus, den Katalog und den Code des Moments und altern bei jedem Lauf. Der aktuelle Stand der **Werkzeugkette** steht in der CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml), Demo-Korpus), der Stand des **Owner-Katalogs** in `pm/STATUS.md`. Was bleibt, sind die Lehren aus den Messungen:
 
-**Zielabgleich:** Diese Werte stammen aus einer Zeit, in der die Ziele für alle Vaults gleich waren. Seit 0.5.0 gehören die Ziele zum Vault (siehe oben): Die erste Messung ist die Baseline, `--min-r10` und `--min-mrr` prüfen sie. Damals erfüllte R@10 das Ziel ≥ 0,95. MRR 0,785 liegt **unter** dem Ziel 0,80 — offener Punkt im Backlog (`pm/BACKLOG.md`, B-010).
-
-**Reproduzierbarkeit:** Die Referenzwerte stammen aus dem privaten Vault und sind aus dem Repo nicht nachmessbar. Die Werkzeugkette selbst lässt sich mit dem Demo-Korpus prüfen (läuft auch in der CI):
+- **Ziele gehören zum Vault.** Die erste Messung ist die Baseline; `--min-r10` und `--min-mrr` prüfen sie. Ein Gate „jeder Fall muss treffen“ war auf einem großen Vault unbrauchbar.
+- **Recall ist nicht Antwortqualität.** Eine hohe Datei-Trefferquote ging mit einer niedrigen Passagen-Präsenz einher — deshalb misst `validate_catalog.py` beides getrennt.
+- **MRR blieb unter dem selbst gesetzten Ziel.** Er ist der empfindlichste Wert für Ranking-Änderungen und der offene Punkt B-010 im Backlog (`pm/BACKLOG.md`); `--explain` sagt je Fall, welcher Hebel weiterhilft.
+- **Referenzwerte aus einem privaten Vault sind aus dem Repo nicht nachmessbar.** Die Werkzeugkette selbst lässt sich mit dem Demo-Korpus prüfen (läuft auch in der CI):
 
 ```bash
 python3 wikitila.py --root examples/demo-corpus build
 python3 validate_catalog.py --root examples/demo-corpus --catalog golden_catalog.example.jsonl --gate
 python3 wikitila.py --root examples/demo-corpus lint --all      # Demo-Korpus erfüllt den Schreib-Vertrag
 ```
+
+Der Beispielkatalog enthält jede Frageart und einen Negativfall, der mit Vorgabekonfiguration trotzdem `belegt` liefert (ADR-005: das Tor bleibt signalbasiert). Die Kennwörter der Negativfälle stehen nicht im Demo-Korpus — ein Test hält das fest.
 
 ## Messgrenzen (ehrlich)
 
