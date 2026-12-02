@@ -1,16 +1,16 @@
 # Status
 
-**Stand:** 2026-12-02 · **Version:** `v0.7.0` veröffentlicht (`__version__ = "0.7.0"`, PR #10 + Release-PR; enthält 0.6.0, 0.7.0 und ADR-019). Release-Worktree `../LLM-Wikitila-release` auf `v0.7.0` · **Repo:** <https://github.com/Agantila/LLM-Wikitila>
+**Stand:** 2026-12-02 · **Version:** `v0.7.1` veröffentlicht (`__version__ = "0.7.1"`, PR #12 + PR #13 + Release-PR; ADR-020). Release-Worktree `../LLM-Wikitila-release` auf `v0.7.1` · **Repo:** <https://github.com/Agantila/LLM-Wikitila>
 
-**Einsatz:** Produktiveinsatz im Referenz-Vault des Owners über den Release-Worktree `../LLM-Wikitila-release` (Stand 2026-12-02: `v0.7.0`); zweite Installation bei einem Partner (Windows, Ein-Index-Betrieb)
+**Einsatz:** Produktiveinsatz im Referenz-Vault des Owners über den Release-Worktree `../LLM-Wikitila-release` (Stand 2026-12-02: `v0.7.1`); zweite Installation bei einem Partner (Windows, Ein-Index-Betrieb)
 
 ## Gates
 
 | Gate | Wert |
 |---|---|
-| Unit-Tests | ✅ 222/222 (2026-12-02, local Python 3.14, branch `feat/universal-onboarding-and-upgrade`; 216 in `v0.7.0`), incl. `inspect` & onboarding sync guard (ADR-020), Office/HTML/PDF extractor, `verify`/`triage`/`preflight`, cloud boundary, graph stubs, and `LC_ALL=C` encoding gate via `tools/gates.sh` |
+| Unit-Tests | ✅ 222/222 (2026-12-02, local Python 3.14, `v0.7.1`; 216 in `v0.7.0`), incl. `inspect` & onboarding sync guard (ADR-020), Office/HTML/PDF extractor, `verify`/`triage`/`preflight`, cloud boundary, graph stubs, and `LC_ALL=C` encoding gate via `tools/gates.sh` |
 | Statische Prüfung | ✅ ruff 0.17.6, Pyflakes-Regeln, kein Befund (2026-12-02) |
-| GitHub-CI | ✅ 9/9 grün auf PR #10 (2026-12-02): `static`, `ubuntu-latest` und `windows-latest` (Python 3.11 bis 3.14), inkl. Store-Stub, `wikitila.cmd`, Linux-Kodierungs-Gate (`LC_ALL=C`, B-064) und `graphify-out/` in `.gitignore` |
+| GitHub-CI | ✅ 9/9 green on PR #13 (2026-12-02): `static`, `ubuntu-latest` and `windows-latest` (Python 3.11–3.14), incl. Store-Stub, `wikitila.cmd`, Linux encoding gate (`LC_ALL=C`, B-064), and `inspect` CRLF tests |
 | Demo-Katalog (`examples/demo-corpus`) | ✅ R@10 1,00 · MRR 1,000 · Antwortstatus 7/8 (8 Fälle; seit ADR-014 ist der Negativfall „Zimbabwe“ korrekt `nicht_belegt`, „Pinterest“ bleibt `belegt` — ADR-005) · `--gate` bestanden · `lint --all`, `verify --all`, `triage` je 0 Verstöße/Fälle (2026-12-02) |
 | Suche bei sehr häufigen Termen (synthetisch, 10.000 Dateien, `tools/bench.py`) | ✅ 2026-12-02 (`0.7.0`): häufigster Begriff p50 23 ms · p95 25 ms (1.000 Dateien: p50 3 ms · p95 3 ms) |
 | Referenz-Vault (RC-Messung 2026-12-02, 0.7.0 gegen 0.6.0, 1.471 Dateien, Temp-Index) | ✅ 0.6.0 Baseline: R@1 0,81 · R@10 1,00 · MRR 0,889 · Passagen Top-1 voll 48 % · Status 29/44. **0.7.0 Kandidat:** R@1 **0,89** · R@10 **1,00** · MRR **0,931** (Holdout n=7: R@1 1,00 · MRR 1,000) · Passagen Top-1 voll **55 %** (`passage_widen=1`: **67 %**) · Status **31/44** · Negativ-FP 7/8 (Signal 8/8, unverändert) · p50 4 ms / p95 27 ms · keine Regression. `frontmatter_fields`: ohne Recall-Gewinn (−1 Status) → bleibt Opt-in |
