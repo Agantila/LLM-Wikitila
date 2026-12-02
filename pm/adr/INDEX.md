@@ -20,3 +20,4 @@
 | [ADR-016](ADR-016-mask-contacts-opt-in.md) | Kontaktdaten maskieren nur auf ausdrückliches Opt-in (`mask_contacts`) | angenommen (2026-12-02) | 2026-12-01 |
 | [ADR-017](ADR-017-frontmatter-felder-opt-in.md) | Weitere Frontmatter-Felder werden nur auf Opt-in durchsuchbar (`frontmatter_fields`) | vorgeschlagen — als Messinstrument in 0.7.0 enthalten; Annahme oder Ablehnung als Vorgabe erst nach der Owner-Messung (E5) | 2026-12-01 |
 | [ADR-019](ADR-019-belegpruefung-freshness-und-cloud-grenze.md) | Schreibseitige Belegprüfung (`verify`), Menschen-Triage (`triage`), Aufnahme-Gate (`preflight`), Freshness-Vertrag und durchgängige Cloud-Grenze | angenommen (2026-12-02, E1–E8) | 2026-12-02 |
+| [ADR-020](ADR-020-universal-onboarding-and-upgrade.md) | Universal onboarding, Second-Brain transition & upgrade architecture (`inspect`, single-source Skill playbooks, unified bootstrap prompt) | accepted (2026-12-02, E1–E5) | 2026-12-02 |

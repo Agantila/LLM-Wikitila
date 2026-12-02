@@ -48,7 +48,7 @@ Jede Antwort trägt `answer_status` (`belegt` · `widersprüchlich` · `belegt_g
 ## Installation
 
 Für Menschen: [docs/installation.de.md](docs/installation.de.md) — Voraussetzungen, Schritt für Schritt, Fehlerbehebung.
-Für KI-Agenten: [docs/agentic-setup.de.md](docs/agentic-setup.de.md) — Installation, Nutzung, Antwortvertrag und Pflege-Regeln für Agenten (Englisch: [docs/agentic-setup.en.md](docs/agentic-setup.en.md)).
+Für KI-Agenten (Neuaufbau, Second-Brain-Übergang oder Updates): [docs/agentic-setup.de.md](docs/agentic-setup.de.md) — Universal-Bootstrap-Prompt, `wikitila.py inspect --json`, Antwortvertrag und Pflege-Regeln (Englisch: [docs/agentic-setup.en.md](docs/agentic-setup.en.md)).
 
 **Plattform-Hinweis:** Die Befehle in diesem README zeigen die Linux-/macOS-Notation (`python3`, `/pfad/…`). Unter Windows heißt der Interpreter `python` oder `py -3` und Pfade lauten `C:/…`; `./install.sh` und `./wikitila` (Git Bash) wählen den Interpreter selbst. Details: Abschnitt [Windows](docs/installation.de.md#windows) in der Installationsanleitung.
 
@@ -56,7 +56,7 @@ Für KI-Agenten: [docs/agentic-setup.de.md](docs/agentic-setup.de.md) — Instal
 
 ```
 LLM-Wikitila/
-├── wikitila.py                # Hauptwerkzeug: init · build · search · coverage · status · manifest · check · doctor · eval · lint · verify · triage · preflight · embed
+├── wikitila.py                # Hauptwerkzeug: inspect · init · build · search · coverage · status · manifest · check · doctor · eval · lint · verify · triage · preflight · embed
 ├── wikitila_extract.py        # Office-/HTML-/PDF-Textextraktion (OOXML, ODF, CSV/TSV, RTF, Opt-in HTML rein Stdlib; PDF optional mit pypdf)
 ├── wikitila_verify.py         # Reine Stdlib-Belegprüfung (verify), Entscheidungsliste (triage) und Aufnahme-Gate (preflight)
 ├── wikitila_graph.py          # Optional: Graphify-Extraktion (Ollama oder OpenAI-kompatibel mit Cloud-Grenze & Audit), stats, verify, --window, migrate-cache, --consolidate

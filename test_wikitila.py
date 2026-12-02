@@ -1158,6 +1158,8 @@ JSON_KEYS = {   # Vertrag (AP 6 / ADR-013): additive Änderungen bewusst hier pf
     "verify --all": {"checked", "ok", "violations", "notes", "excluded", "unreadable", "counts", "files"},   # ADR-019
     "triage": {"total", "by_category", "items"},   # ADR-019
     "preflight": {"path", "status", "lint", "verify", "similar_docs", "authority_hits", "potential_conflicts"},   # ADR-019
+    "inspect": {"mode", "root", "platform", "python", "fts5_available", "pypdf_available", "is_git_repo",
+                "cloud_drive", "wikitila", "second_brain_signals", "inventory", "recommended_actions"},   # ADR-020
 }
 GRAPH_LEER = {"present": False, "documents": 0, "entity_edges": 0, "resolved_entity_edges": 0,   # ohne graph.json
               "only_index": 0, "only_graph": 0}
@@ -1195,8 +1197,9 @@ class TestJsonContract(unittest.TestCase):
         vf, _ = self.obj("verify", "--all", "--json", rc=0)
         tr, _ = self.obj("triage", "--json", rc=0)
         pf, _ = self.obj("preflight", "a.md", "--json", rc=0)
+        ins, _ = self.obj("inspect", "--json", rc=0)
         for name, o in (("build", b), ("status", s), ("search", sr), ("coverage", cv), ("lint --all", li),
-                        ("check", ck), ("verify --all", vf), ("triage", tr), ("preflight", pf)):
+                        ("check", ck), ("verify --all", vf), ("triage", tr), ("preflight", pf), ("inspect", ins)):
             with self.subTest(befehl=name):
                 self.assertEqual(set(o), JSON_KEYS[name])
         self.assertEqual(m, json.loads((self.root / ".wikitila/source_manifest.json").read_text(encoding="utf-8")))
@@ -2770,7 +2773,8 @@ class TestWaechter070(unittest.TestCase):
                    ("lint", "--all"), ("lint", "--all", "--json"),
                    ("verify", "--all"), ("verify", "--all", "--json"),
                    ("triage",), ("triage", "--json"),
-                   ("preflight", "doku/secret.md"), ("preflight", "doku/secret.md", "--json"))
+                   ("preflight", "doku/secret.md"), ("preflight", "doku/secret.md", "--json"),
+                   ("inspect",), ("inspect", "--json"))
         for args in befehle:
             with self.subTest(befehl=" ".join(args)):
                 r = cli_utf8("--root", str(root), *args)
@@ -3143,6 +3147,157 @@ class TestSecondBrainAuditADR019(unittest.TestCase):
         j_yes = json.loads(r_yes.stdout)
         self.assertEqual(j_yes["answer_status"], "belegt")
         self.assertEqual(j_yes["results"][0]["path"], "web/snapshot.html")
+
+
+class TestInspectAndOnboarding(unittest.TestCase):
+    """ADR-020: Deterministische, strikt nur-lesende Bestandsaufnahme (inspect), doctor-Hinweis
+    ENTRY_BLOCK_VERALTET und Synchronität zwischen Skill, Referenzen und Doku."""
+
+    def test_inspect_greenfield_read_only(self):
+        root = neues_verzeichnis(self)
+        r = cli_utf8("--root", str(root), "inspect", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["mode"], "greenfield")
+        self.assertTrue(data["fts5_available"])
+        # Strikt nur-lesend: kein Artefakt angelegt
+        self.assertFalse((root / ".wikitila").exists())
+        self.assertFalse((root / "wikitila.toml").exists())
+        self.assertFalse((root / "authority_register.json").exists())
+        codes = {a["code"] for a in data["recommended_actions"]}
+        self.assertIn("INIT_WIKITILA", codes)
+
+    def test_inspect_second_brain_migration(self):
+        root = neues_verzeichnis(self)
+        (root / ".obsidian").mkdir()
+        (root / "raw").mkdir()
+        (root / "finance").mkdir()
+        make(root, {
+            "AGENTS.md": "# Workspace rules\nKeep notes tidy.\n",
+            "notes/a.md": '---\ntitle: "Note A"\ndescription: "Summary A"\nstatus: evergreen\ntags: demo\n---\n# A\nText.\n',
+            "notes/b.md": "# B without frontmatter\nSome text.\n",
+            "raw/clip.html": "<html><body><p>Web clip</p></body></html>",
+            "finance/budget.md": '---\ntitle: "Budget"\ndescription: "Budget"\nstatus: active\n---\n# Budget\nText.\n',
+            "legacy/old.doc": "legacy binary placeholder",
+        })
+        r = cli_utf8("--root", str(root), "inspect", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["mode"], "second_brain_migration")
+        sb = data["second_brain_signals"]
+        self.assertTrue(sb["obsidian"])
+        self.assertFalse(sb["legacy_sbs"])
+        self.assertEqual(sb["entry_block_status"], "missing")
+        self.assertIn("raw", sb["notable_dirs"]["raw"])
+        self.assertIn("finance", sb["notable_dirs"]["sensitive_candidates"])
+        fm = sb["frontmatter_sample"]
+        self.assertEqual(fm["scanned_md"], 4)
+        self.assertEqual(fm["with_frontmatter"], 2)
+        self.assertIn("evergreen", fm["observed_status_values"])
+        self.assertEqual(data["inventory"]["legacy_office_count"], 1)
+        self.assertEqual(data["inventory"]["html_count"], 1)
+        codes = {a["code"] for a in data["recommended_actions"]}
+        self.assertIn("MAP_STATUS_VALUES", codes)
+        self.assertIn("REVIEW_LOCAL_ONLY", codes)
+        self.assertIn("REVIEW_RAW_ARCHIVE_SCOPE", codes)
+        # Weiterhin nur-lesend
+        self.assertFalse((root / ".wikitila").exists())
+
+    def test_inspect_wikitila_upgrade(self):
+        root = neues_verzeichnis(self)
+        (root / ".git").mkdir()
+        (root / ".gitignore").write_text(".wikitila/\n", encoding="utf-8")   # graphify-out/ fehlt
+        make(root, {
+            "AGENTS.md": "Use wikitila.py --root . search and wikitila.py --root . lint <file>.\n",
+            "docs/price.md": '---\ntitle: "Prices"\ndescription: "Current prices"\nstatus: accepted\n---\n# Prices\n549 EUR.\n',
+            "authority_register.json": json.dumps({
+                "entries": [{
+                    "id": "prices",
+                    "scope": "Product prices",
+                    "canonical": "docs/price.md",
+                    "authority": "canonical",
+                    "owner": "Owner",
+                    "verified_at": "2024-01-01",
+                    "stale_after": "2024-06-01",
+                    "authority_confirmed": False,
+                    "note": "Legacy trigger keyword Sonderkonditionen only inside note",
+                }]
+            }),
+        })
+        self.assertEqual(cli_utf8("--root", str(root), "build").returncode, 0)
+        # Legacy-Graph-Cache simulieren
+        cdir = root / "graphify-out" / "cache"
+        cdir.mkdir(parents=True)
+        (cdir / "legacy.json").write_text(json.dumps({"nodes": [{"id": "n1", "file_type": "concept", "source_file": "docs\\price.md"}]}),
+                                          encoding="utf-8")
+        r = cli_utf8("--root", str(root), "inspect", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["mode"], "wikitila_upgrade")
+        wt = data["wikitila"]
+        self.assertTrue(wt["index_exists"])
+        self.assertTrue(wt["format_current"])
+        self.assertEqual(wt["register_stale"], 1)
+        self.assertEqual(wt["register_note_unused_count"], 1)
+        self.assertEqual(wt["gitignore_missing"], ["graphify-out/"])
+        self.assertTrue(wt["graph_legacy_cache"])
+        self.assertEqual(data["second_brain_signals"]["entry_block_status"], "outdated")
+        codes = {a["code"] for a in data["recommended_actions"]}
+        self.assertTrue({"ADD_GITIGNORE", "MIGRATE_REGISTER_ALIASES", "RUN_TRIAGE",
+                         "UPDATE_ENTRY_BLOCK", "MIGRATE_GRAPH_CACHE"} <= codes)
+
+    def test_inspect_maskiert_geheimnis_in_frontmatter(self):
+        root = neues_verzeichnis(self)
+        secret = "sk-proj-INSPECTSECRET998877665544332211"
+        make(root, {
+            "notes/a.md": f'---\ntitle: "A"\ndescription: "A"\nstatus: {secret}\n---\n# A\nText.\n',
+        })
+        for args in (("inspect",), ("inspect", "--json")):
+            r = cli_utf8("--root", str(root), *args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn(secret, r.stdout + r.stderr)
+
+    def test_doctor_entry_block_veraltet_hinweis(self):
+        root = neues_verzeichnis(self)
+        make(root, {
+            "AGENTS.md": "Use wikitila.py --root . search and wikitila.py --root . lint <file>.\n",
+            "docs/a.md": '---\ntitle: "A"\ndescription: "A"\n---\n# A\nContent.\n',
+        })
+        self.assertEqual(cli_utf8("--root", str(root), "build").returncode, 0)
+        r = cli_utf8("--root", str(root), "doctor", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)   # nur Hinweis, nie Befund (Exit 0)
+        findings = json.loads(r.stdout)["findings"]
+        eb = [f for f in findings if f["code"] == "ENTRY_BLOCK_VERALTET"]
+        self.assertEqual(len(eb), 1)
+        self.assertEqual(eb[0]["level"], "hinweis")
+        # Nach Aktualisierung auf v0.7.0+-Vertrag verschwindet der Hinweis
+        (root / "AGENTS.md").write_text(
+            "Use wikitila.py --root . search, preflight <file>, verify --all, triage.\n", encoding="utf-8")
+        r2 = cli_utf8("--root", str(root), "doctor", "--json")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertFalse(any(f["code"] == "ENTRY_BLOCK_VERALTET" for f in json.loads(r2.stdout)["findings"]))
+
+    def test_onboarding_und_entry_block_synchron(self):
+        """ADR-020: Skill, Referenzen und docs/agentic-setup.{en,de}.md bleiben synchron auf dem aktuellen Vertrag."""
+        pflicht_alle = ("preflight", "verify", "triage", "local_only", "cloud: deny", "status")
+        dateien = (
+            HERE / "skills/llm-wikitila/SKILL.md",
+            HERE / "skills/llm-wikitila/references/onboarding-and-upgrade.md",
+            HERE / "skills/llm-wikitila/references/vault-entry-block.md",
+            HERE / "docs/agentic-setup.en.md",
+            HERE / "docs/agentic-setup.de.md",
+        )
+        for p in dateien:
+            text = p.read_text(encoding="utf-8")
+            for tok in pflicht_alle:
+                with self.subTest(datei=str(p.relative_to(HERE)), token=tok):
+                    self.assertIn(tok, text)
+        for p in (HERE / "skills/llm-wikitila/SKILL.md",
+                  HERE / "skills/llm-wikitila/references/onboarding-and-upgrade.md",
+                  HERE / "docs/agentic-setup.en.md",
+                  HERE / "docs/agentic-setup.de.md"):
+            with self.subTest(datei=str(p.relative_to(HERE)), token="inspect"):
+                self.assertIn("inspect", p.read_text(encoding="utf-8"))
 
 
 def contextlib_closing(c):
