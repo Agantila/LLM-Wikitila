@@ -1,23 +1,23 @@
 # Status
 
-**Stand:** 2026-12-02 · **Version:** 0.7.0 + Second-Brain-Architektur-Härtung (ADR-019, B-077 bis B-081, B-084) im Branch `fix/offene-punkte-0.7.0` umgesetzt und lokal **committet** (noch nicht gepusht/veröffentlicht; `__version__` steht auf 0.7.0). Veröffentlicht ist `v0.5.0`; `v0.6.0` ist **nur lokal** (leichtgewichtiger Tag, nicht gepusht, kein GitHub-Release) · **Repo:** <https://github.com/Agantila/LLM-Wikitila>
+**Stand:** 2026-12-02 · **Version:** `v0.7.0` veröffentlicht (`__version__ = "0.7.0"`, PR #10 + Release-PR; enthält 0.6.0, 0.7.0 und ADR-019). Release-Worktree `../LLM-Wikitila-release` auf `v0.7.0` · **Repo:** <https://github.com/Agantila/LLM-Wikitila>
 
-**Einsatz:** Produktiveinsatz im Referenz-Vault des Owners über den Release-Worktree `../LLM-Wikitila-release` (Stand 2026-12-02: Commit von `v0.6.0`); zweite Installation bei einem Partner (Windows, Ein-Index-Betrieb)
+**Einsatz:** Produktiveinsatz im Referenz-Vault des Owners über den Release-Worktree `../LLM-Wikitila-release` (Stand 2026-12-02: `v0.7.0`); zweite Installation bei einem Partner (Windows, Ein-Index-Betrieb)
 
 ## Gates
 
 | Gate | Wert |
 |---|---|
-| Unit-Tests | ✅ 216/216 (2026-12-02, lokal Python 3.14.10, Stand 0.7.0 + ADR-019 im Branch; 208 vor ADR-019, 181 in 0.6.0), inkl. Office-/HTML-/PDF-Extraktor, Belegprüfung (`verify`/`triage`/`preflight`), Cloud-Grenze, Graph-Stubs und Wächtertests, auch im Lauf ohne UTF-8-Vorgabe (`LC_ALL=C`, `PYTHONIOENCODING` entfernt) — lokal per `tools/gates.sh` |
+| Unit-Tests | ✅ 216/216 (2026-12-02, lokal Python 3.14.10, `v0.7.0`; 181 in 0.6.0), inkl. Office-/HTML-/PDF-Extraktor, Belegprüfung (`verify`/`triage`/`preflight`), Cloud-Grenze, Graph-Stubs und Wächtertests, auch im Lauf ohne UTF-8-Vorgabe (`LC_ALL=C`, `PYTHONIOENCODING` entfernt) — lokal per `tools/gates.sh` |
 | Statische Prüfung | ✅ ruff 0.17.6, Pyflakes-Regeln, kein Befund (2026-12-02) |
-| GitHub-CI | ⚠️ Für den 0.7.0-Stand noch nicht gelaufen (Branch nicht gepusht). Zuletzt 9/9 grün auf PR #5 und PR #9 (2026-12-01): `static`, `ubuntu-latest` und `windows-latest` (Python 3.11 bis 3.14), inkl. Store-Stub und `wikitila.cmd`. Seit 0.7.0 führt die CI das Kodierungs-Gate als eigenen Schritt (nur Linux, B-064) und prüft `graphify-out/` in der `.gitignore` |
-| Demo-Katalog (`examples/demo-corpus`) | ✅ R@10 1,00 · MRR 1,000 · Antwortstatus 7/8 (8 Fälle; seit ADR-014 ist der Negativfall „Zimbabwe“ korrekt `nicht_belegt`, „Pinterest“ bleibt `belegt` — ADR-005) · `--gate` bestanden · `lint --all` 0 Verstöße (2026-12-02) |
-| Suche bei sehr häufigen Termen (synthetisch, 10.000 Dateien, 50.000 Abschnitte) | ✅ Begriff mit 1,6 % Treffern p50 1,0 ms · Begriff in allen Abschnitten p50 19,3 ms, p95 19,7 ms (2026-12-01, B-012) |
+| GitHub-CI | ✅ 9/9 grün auf PR #10 (2026-12-02): `static`, `ubuntu-latest` und `windows-latest` (Python 3.11 bis 3.14), inkl. Store-Stub, `wikitila.cmd`, Linux-Kodierungs-Gate (`LC_ALL=C`, B-064) und `graphify-out/` in `.gitignore` |
+| Demo-Katalog (`examples/demo-corpus`) | ✅ R@10 1,00 · MRR 1,000 · Antwortstatus 7/8 (8 Fälle; seit ADR-014 ist der Negativfall „Zimbabwe“ korrekt `nicht_belegt`, „Pinterest“ bleibt `belegt` — ADR-005) · `--gate` bestanden · `lint --all`, `verify --all`, `triage` je 0 Verstöße/Fälle (2026-12-02) |
+| Suche bei sehr häufigen Termen (synthetisch, 10.000 Dateien, `tools/bench.py`) | ✅ 2026-12-02 (`0.7.0`): häufigster Begriff p50 23 ms · p95 25 ms (1.000 Dateien: p50 3 ms · p95 3 ms) |
 | Referenz-Vault (RC-Messung 2026-12-02, 0.7.0 gegen 0.6.0, 1.471 Dateien, Temp-Index) | ✅ 0.6.0 Baseline: R@1 0,81 · R@10 1,00 · MRR 0,889 · Passagen Top-1 voll 48 % · Status 29/44. **0.7.0 Kandidat:** R@1 **0,89** · R@10 **1,00** · MRR **0,931** (Holdout n=7: R@1 1,00 · MRR 1,000) · Passagen Top-1 voll **55 %** (`passage_widen=1`: **67 %**) · Status **31/44** · Negativ-FP 7/8 (Signal 8/8, unverändert) · p50 4 ms / p95 27 ms · keine Regression. `frontmatter_fields`: ohne Recall-Gewinn (−1 Status) → bleibt Opt-in |
 | Referenz-Vault (Messung 2026-11-27, v0.4.1, 1.549 Dateien) | R@10 1,00 ✅ · MRR 0,764 ⚠️ (Ziel 0,80) · Passagen Top-1 48 % · Abstention-Signal 8/8 · Antwortstatus 27/44 |
 | Referenz-Vault (2026-11-27, v0.4.0, Chunk-Summe) | R@10 0,94 · MRR 0,682 · Passagen Top-1 42 % |
 | Referenz-Vault (Owner-Messung 2026-11-15, v0.2.0, 1.459 Dateien) | R@10 1,00 · MRR 0,776 · Abstention-Signal 8/8 |
-| Build 10.000 Dateien (synthetisch, `tools/bench.py`) | ✅ Erstbuild 1,9 s · inkrementell **0,3 s** (zuvor 1,9 s, B-011/AO-6) · `check` 0,3 s · Suche p50 3 ms · p95 4 ms (2026-12-01) |
+| Build 10.000 Dateien (synthetisch, `tools/bench.py`) | ✅ 2026-12-02 (`0.7.0`): Erstbuild 2,0 s · inkrementell **0,3 s** · `check` 0,3 s · Suche p50 3 ms · p95 3 ms (100 Dateien: 0,1 s / 0,1 s / 1 ms; 1.000 Dateien: 0,3 s / 0,1 s / 2 ms) |
 | Build 1.000 Dateien Mischkorpus (60 % `.md`, 40 % Office, `tools/bench.py --mixed`) | ✅ Erstbuild 0,3 s · inkrementell 0,1 s · `check` 0,1 s · Suche p50 1 ms · p95 2 ms (2026-12-01) |
 
 ## Zuletzt erledigt
@@ -45,8 +45,9 @@
 
 ## Offen / nächster Schritt
 
-1. ⏳ **Veröffentlichung von 0.7.0 (Auftrag des Owners):** Der Stand ist auf `fix/offene-punkte-0.7.0` committet (`__version__ = "0.7.0"`), RC-Messung am Referenz-Vault erfolgt (keine Regression; `verify`-Bug gefunden und behoben). Nächster Schritt auf Auftrag: Push, PR, CI auf Linux und Windows (erstmalig mit Kodierungs-Schritt und `gates.sh` unter Git Bash), Merge, Release-Kette (`release: 0.7.0`, Tag, GitHub-Release, Release-Worktree). Klären: `v0.6.0` annotiert nachziehen oder mit 0.7.0 überspringen (E1, B-069).
+1. ⏳ **Vault-Betrieb nach Umstellung auf `v0.7.0`:** Im Referenz-Vault `build` (einmaliger Vollneubau Format 4 → 5), `check`, `doctor`, `triage` und `verify --all` ausführen (abgelaufene `stale_after`-Einträge prüfen).
 2. 🟡 **Verbleibend aus der RC-Prüfung (Plan 0.7.0, §8.2):** Katalog-, A/B-, Split-, `passage_widen`-, `frontmatter_fields`- und `confirmed_boost`-Messung erledigt (2026-12-02). Offen bleibt: `--limit 3` für `wikitila_graph.py run --window` am eigenen Ollama (E6) sowie der formale Status-Entscheid zu ADR-017 (als Opt-in annehmen oder verwerfen — Messung spricht gegen Vorgabe).
+3. ⏳ **Plan `0.8.0` (Mehrsprachigkeit, ADR-018):** Entwürfe `pm/plans/2026-12-02-mehrsprachigkeit.md` und `pm/adr/ADR-018-mehrsprachige-suche-und-stoppwoerter.md` warten auf Entscheidungen E1–E6 des Owners.
 3. ⏳ **Upgrade Partnerinstallation (Plan 0.7.0, Abschnitt 8.3; Windows, `.wikitila-parts`):** Vor dem Wechsel die lokalen Commits sichern (`git format-patch`, E11); vor dem ersten `build` `[corpus] include_hidden = [".wikitila-parts"]` eintragen, sonst fallen die 186 Auszüge aus dem Index; `migrate-cache --write`, Graph- und Index-Neubau (`INDEX_FORMAT` 3 → 5), `init` erneut (trägt `graphify-out/` in die `.gitignore` ein), Register-Prüfung über `doctor` (`REGISTER_NOTE_OHNE_WIRKUNG`), `aliases` pflegen.
 4. ⏳ **E7 / `wikitila-prep`:** nicht in 0.7.0 — Aufnahme erst nach Lieferung des Quelltexts durch den Owner, Prüfung am Code und Neutralisierung. E10 (englische PM-Dokumente): nicht in 0.7.0.
 5. 🟡 **B-010:** Im Referenz-Vault mit 0.7.0 + Register-Boost MRR **0,931** (Ziel ≥ 0,80 überschritten, Holdout 1,000; nur noch 2 Ranking- und 2 Fenster-Fälle unter Rang 1). Offen bleibt die Kalibrierung der globalen Vorgabe `confirmed_boost` (0,0175 vs. 0,03) über mehr als einen Vault.
