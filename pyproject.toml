@@ -37,7 +37,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-pdf = ["pypdf>=5,<7"]
+pdf = ["pypdf>=5,<8"]
 
 [project.scripts]
 llm-wikitila = "wikitila:main"
