@@ -80,7 +80,8 @@ def _build_file_lookup(W, root: Path, cfg: dict) -> tuple[dict[str, str], dict[s
         rr = os.path.relpath(r, root).replace(os.sep, "/")
         rr = "" if rr == "." else rr
         dirs[:] = [d for d in dirs if not d.startswith(".git") and d != "node_modules"
-                   and W.versteckt_ok(d, cfg) and not W.ignored((rr + "/" + d).lstrip("/"), pats)]
+                   and W.versteckt_ok(d, cfg) and not W.ignored((rr + "/" + d).lstrip("/"), pats)
+                   and not W.ist_junction(os.path.join(r, d))]
         for n in files:
             rel = (rr + "/" + n).lstrip("/")
             if W.versteckt_ok(n, cfg) and not W.ignored(rel, pats) and W.inside_root(root, rel):

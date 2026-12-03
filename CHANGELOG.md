@@ -4,6 +4,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [Unreleased]
 
+### Fixed
+- **Windows junctions no longer leak content from outside `--root` (ADR-004 addendum).** `os.walk` follows Windows junctions (`mklink /J`, creatable without admin rights) even with `followlinks=False`, so files from outside the folder could enter the index, and a junction pointing to a parent folder made the walk loop. `build`, `manifest`, `doctor`, `inspect` and the link lookup of `verify` now skip junctions like directory symlinks (`ist_junction()`; OneDrive placeholders stay in scope). Tests: `TestWindowsJunction` (stub on every OS, real junctions on Windows CI).
+
 ## [0.7.1] — 2026-12-02
 
 Universal onboarding, Second-Brain transition & upgrade architecture ([ADR-020](pm/adr/ADR-020-universal-onboarding-and-upgrade.md), B-085–B-088), English-first documentation & README sync, and editorial architecture diagram (`diagrams/architecture-overview.{html,svg,png}`).

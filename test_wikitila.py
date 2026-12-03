@@ -3300,6 +3300,64 @@ class TestInspectAndOnboarding(unittest.TestCase):
                 self.assertIn("inspect", p.read_text(encoding="utf-8"))
 
 
+class TestWindowsJunction(unittest.TestCase):
+    """ADR-004 (Nachtrag): Windows-Verbindungspunkte (`mklink /J`) sind keine Symlinks, os.walk folgt ihnen
+    trotz followlinks=False, und jeder Nutzer darf sie ohne Admin-Recht anlegen. Alle Walks überspringen sie wie
+    Verzeichnis-Symlinks. Auf POSIX per Stub nachgestellt, unter Windows zusätzlich echt (CI windows-latest)."""
+
+    def korpus(self) -> Path:
+        root = neues_verzeichnis(self)
+        make(root, {
+            "doku/a.md": "# A\n\nLieferantenliste mit Konditionen für den Junction-Test.\n",
+            "extern/b.md": "# B\n\nMarmeladenrezept außerhalb des Ordners, darf nie in den Index.\n",
+        })
+        return root
+
+    def test_ist_junction_false_ohne_verbindungspunkt(self):
+        root = self.korpus()
+        self.assertFalse(W.ist_junction(root / "doku"))
+        self.assertFalse(W.ist_junction(root / "doku/a.md"))
+        self.assertFalse(W.ist_junction(root / "fehlt"))
+
+    def test_alle_walks_ueberspringen_junction(self):
+        root = self.korpus()
+        cfg = W.load_cfg(root)
+        import wikitila_verify as V
+        with mock.patch.object(W, "ist_junction", side_effect=lambda p: Path(p).name == "extern"):
+            self.assertEqual(sorted(W.walk(root, cfg)), ["doku/a.md"])
+            erg = W.inspect_ordner(root, cfg)
+            self.assertEqual(erg["inventory"]["in_scope_by_ext"], {".md": 1})
+            by_rel, _ = V._build_file_lookup(W, root, cfg)
+            self.assertNotIn("extern/b.md", by_rel)
+            W.cmd_build(root, cfg)
+            W.cmd_manifest(root, cfg, None)
+        m = json.loads((root / ".wikitila/source_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(m["totals"]["on_disk"], 1)
+
+    @unittest.skipUnless(os.name == "nt", "Verbindungspunkte gibt es nur unter Windows")
+    def test_echte_junction_nach_aussen_und_schleife(self):
+        root = self.korpus()
+        import shutil as _sh
+        _sh.rmtree(root / "extern")
+        aussen = neues_verzeichnis(self)
+        (aussen / "geheim.md").write_text("# Geheim\n\nMarmeladenrezept außerhalb des Ordners.\n", encoding="utf-8")
+        for name, ziel in (("extern", aussen), ("schleife", root)):
+            r = subprocess.run(["cmd", "/c", "mklink", "/J", str(root / name), str(ziel)],
+                               capture_output=True, encoding="utf-8", errors="replace")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # Vor dem Aufräumen lösen, damit rmtree nicht durch die Junction ins Ziel greift.
+        self.addCleanup(lambda: [os.rmdir(root / n) for n in ("extern", "schleife") if (root / n).exists()])
+        self.assertTrue(W.ist_junction(root / "extern"))
+        self.assertTrue(W.ist_junction(root / "schleife"))
+        cfg = W.load_cfg(root)
+        self.assertEqual(sorted(W.walk(root, cfg)), ["doku/a.md"])
+        r = cli_utf8("--root", str(root), "build")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = cli_utf8("--root", str(root), "search", "Marmeladenrezept", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("geheim.md", r.stdout)
+
+
 def contextlib_closing(c):
     import contextlib
     return contextlib.closing(c)

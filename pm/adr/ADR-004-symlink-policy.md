@@ -14,3 +14,6 @@ Eine Datei wird nur indexiert, wenn sie kein Symlink ist oder ihr aufgelöstes Z
 
 ## Folgen
 Wer bewusst externe Inhalte durchsuchbar machen will, kopiert sie in den Ordner oder setzt `--root` höher.
+
+## Addendum 2026-12-03: Windows junctions
+`os.walk` does not follow directory symlinks, but it does follow Windows junctions (`mklink /J`), because they are not symlinks. Any user can create them without admin rights. All walks (`walk`, `manifest`, `doctor`, `inspect`, and the link lookup in `wikitila_verify.py`) now skip junctions via `ist_junction()`, the same as directory symlinks. Only the mount-point reparse tag counts, so OneDrive placeholders stay in scope.

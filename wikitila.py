@@ -426,6 +426,24 @@ def inside_root(root: Path, rel: str) -> bool:
         return False
 
 
+_IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003   # Windows: Verbindungspunkt (Junction, `mklink /J`)
+
+
+def ist_junction(path) -> bool:
+    """True für einen Windows-Verbindungspunkt (`mklink /J`). os.walk folgt ihnen auch mit followlinks=False,
+    weil sie keine Symlinks sind, und jeder Nutzer darf sie ohne Admin-Recht anlegen: Ohne diese Prüfung kämen
+    Inhalte von außerhalb von --root in den Index (ADR-004), und eine Junction auf einen Elternordner ließe den
+    Walk kreisen. Nur das Mount-Point-Tag zählt; OneDrive-Platzhalter (IO_REPARSE_TAG_CLOUD_*) bleiben im Scope.
+    Auf POSIX immer False."""
+    f = getattr(os.path, "isjunction", None)   # Python ≥ 3.12
+    if f is not None:
+        return f(path)
+    try:
+        return getattr(os.lstat(path), "st_reparse_tag", 0) == _IO_REPARSE_TAG_MOUNT_POINT
+    except OSError:
+        return False
+
+
 def _on_walk_error(root: Path, unreadable: list | None):
     """onerror für os.walk (ADR-012): ein nicht lesbarer Ordner wird gemeldet, nicht übersprungen —
     POSIX-relativ mit trailing `/` (der Root selbst als `./`). Ohne Liste nur weiterlaufen, nie raise."""
@@ -452,7 +470,7 @@ def walk(root: Path, cfg: dict, unreadable: list | None = None):
         rr = os.path.relpath(r, root).replace(os.sep, "/")
         rr = "" if rr == "." else rr
         dirs[:] = [d for d in dirs if not d.startswith(".git") and d != "node_modules" and versteckt_ok(d, cfg)
-                   and not ignored((rr + "/" + d).lstrip("/"), pats)]
+                   and not ignored((rr + "/" + d).lstrip("/"), pats) and not ist_junction(os.path.join(r, d))]
         for n in files:
             rel = (rr + "/" + n).lstrip("/")
             if versteckt_ok(n, cfg) and n.lower().endswith(exts) and not ignored(rel, pats) and inside_root(root, rel):
@@ -1842,7 +1860,7 @@ def cmd_manifest(root: Path, cfg: dict, a):
     for r, dirs, files in os.walk(root, onerror=_on_walk_error(root, locked_dirs)):
         rr = os.path.relpath(r, root).replace(os.sep, "/")
         rr = "" if rr == "." else rr
-        keep = [d for d in dirs if not d.startswith(".git") and d != "node_modules"]
+        keep = [d for d in dirs if not d.startswith(".git") and d != "node_modules" and not ist_junction(os.path.join(r, d))]
         for d in keep:
             if not versteckt_ok(d, cfg) and not ignored((rr + "/" + d).lstrip("/"), pats):
                 excl_hidden["(Ordner)"] += 1
@@ -2331,7 +2349,7 @@ def doctor_befunde(root: Path, cfg: dict, a) -> list[dict]:
     for r, dirs, files in os.walk(root):
         rr = os.path.relpath(r, root).replace(os.sep, "/")
         dirs[:] = [d for d in dirs if not d.startswith(".git") and d != "node_modules" and versteckt_ok(d, cfg)
-                   and not ignored((rr + "/" + d) if rr != "." else d, pats)]
+                   and not ignored((rr + "/" + d) if rr != "." else d, pats) and not ist_junction(os.path.join(r, d))]
         for n in files:
             rel = (rr + "/" + n).lstrip("/") if rr != "." else n
             if ignored(rel, pats):
@@ -2683,7 +2701,7 @@ def inspect_ordner(root: Path, cfg: dict, sample_limit: int = 500) -> dict:
         kept_dirs: list[str] = []
         for d in sorted(dirs):
             rel_d = f"{rr}/{d}" if rr else d
-            if d.startswith(".git") or d in ("node_modules", ".wikitila", "graphify-out"):
+            if d.startswith(".git") or d in ("node_modules", ".wikitila", "graphify-out") or ist_junction(os.path.join(r, d)):
                 continue
             if not versteckt_ok(d, cfg):
                 # Prüfen, ob versteckter Ordner indexierbare Dateien enthält (flach, ohne tieferen Walk)
