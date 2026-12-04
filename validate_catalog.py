@@ -324,9 +324,10 @@ def messen(c, cfg, gold: list[dict], a) -> dict:
 def gate_kriterien(erg: dict, a) -> list[str]:
     rec = erg["recall"]
     failed = []
-    if rec[f"r{a.k}"] < a.min_r10 - 1e-9:
+    # Recall/MRR nur bewerten, wenn der Katalog positiv/authority-Fälle hat (n=0 wäre sonst immer 0,00).
+    if rec["n"] > 0 and rec[f"r{a.k}"] < a.min_r10 - 1e-9:
         failed.append(f"Datei-Recall@{a.k} {rec[f'r{a.k}']:.2f} unter {a.min_r10:.2f}")
-    if a.min_mrr is not None and rec["mrr"] < a.min_mrr - 1e-9:
+    if rec["n"] > 0 and a.min_mrr is not None and rec["mrr"] < a.min_mrr - 1e-9:
         failed.append(f"MRR {rec['mrr']:.3f} unter {a.min_mrr:.3f}")
     if erg["coverage"]["fehlend"]:
         failed.append(f"{len(erg['coverage']['fehlend'])} coverage-Datei(en) nicht im Index")

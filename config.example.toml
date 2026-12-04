@@ -38,7 +38,9 @@ abstain_min_len = 0        # Antwort-Tor-Regel (ADR-008), Opt-in: 0 = aus. Sonst
                             # dieser Länge plus Term-Abdeckung unter abstain_max_coverage ergibt nicht_belegt.
                             # Schwellen erst am Kalibrierungs- und Holdout-Katalog messen (validate_catalog.py --sweep-gate).
 abstain_max_coverage = 0.5
-passage_widen = 0          # Kontext-Erweiterung (Opt-in, 0 = aus): ±N Nachbar-Chunks derselben Datei überlappungsfrei anfügen
+passage_widen = 0          # Kontext-Erweiterung (Opt-in, 0 = aus): ±N Nachbar-Chunks derselben Datei überlappungsfrei anfügen.
+                            # Die Kontext-Chunks stehen VOR dem Treffer (context: true) und können den Beleg aus
+                            # passages[0] verdrängen (ADR-003) — „Beleg irgendwo“ und „Beleg in passages[0]“ getrennt lesen.
 
 [graph]
 use_links = true           # Link-Graph aus Dateinamen, Wikilinks, Markdown-Links, ADR-Nummern (ohne LLM)

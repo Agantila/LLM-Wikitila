@@ -19,7 +19,7 @@ Acceptance runs on a **self-authored question catalog** (JSONL), measured with `
 | `answer` | expected status: `belegt` · `widersprüchlich` (ASCII `widerspruechlich` also accepted) · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt`. For `kind=authority` with a superseded version in the results, `widersprüchlich` is correct (both values, resolution visible) |
 
 - `kind=authority`: `expect` is the **currently valid** source, `passage` carries the current value.
-- `kind=coverage`: `expect` points to a non-Markdown file — expected to be listed as an exclusion (coverage decision).
+- `kind=coverage`: `expect` points to a file that must be **in** the index (e.g. an important Office file since ADR-013) — a missing one fails the gate (guard against silent scope loss through ignore rules, hidden folders, type filters or size limits). Deliberate exclusions are checked with `wikitila.py manifest` (`.wikitila/source_manifest.json` lists them by type, ignore, hidden and size).
 - `kind=negativ`: `expect` empty, `answer=nicht_belegt`.
 
 ## Measurement
@@ -32,7 +32,7 @@ Levels:
 
 1. **File recall** — is an expected file among the top-k? (R@1/R@3/R@5/R@10, MRR, latency)
 2. **Passage presence** — does the top-1 result (full passages) carry the answer-bearing evidence?
-3. **Coverage & negatives** — are non-Markdown files listed as exclusions? Does the search abstain when knowledge is missing (abstention signal)?
+3. **Coverage & negatives** — are the expected files indexed (guard against silent scope loss)? Does the search abstain when knowledge is missing (abstention signal)?
 4. **Answer status** — does the search return the status expected in the `answer` field?
 
 **`--gate` (CI, acceptance):** exit 1 if a positiv/authority case is not among the top-k, a coverage file is missing, a positiv/authority case returns a different answer status, or a negative case has **no** abstention signal. Negative cases still returning a hit is not a gate criterion: the answer gate remains a signal and the agent makes the abstention decision (ADR-005). A malformed catalog (not JSON, required field missing, unknown `kind`) exits with code 2 and the line number.
@@ -106,6 +106,10 @@ Fixed measurement values of a private vault (recall, MRR, latency, passage share
 - **Targets belong to the vault.** The first measurement is the baseline; `--min-r10` and `--min-mrr` check it. A gate of "every case must hit" was unusable on a large vault.
 - **Recall is not answer quality.** A high file hit rate went along with a low passage presence — that is why `validate_catalog.py` measures both separately.
 - **MRR stayed below the self-set target.** It is the most sensitive value for ranking changes and the open item B-010 in the backlog (`pm/BACKLOG.md`); `--explain` says per case which lever helps.
+- **`antwortstatus.abweichungen` lists deviations only.** Expected negative cases (`nicht_belegt`) do not appear there — for abstention counts, read `answer_status` per case from `search --json` and hold it against the catalog.
+- **The sweep grid starts at 0.34 coverage.** A cell without false abstentions may lie below — run a finer custom sweep before loosening thresholds.
+- **False abstentions are usually missing terms, not a threshold question.** In a real vault they disappeared after the missing compounds were added at the canonical place — without a threshold change.
+- **`passage_widen` displaces the evidence from `passages[0]`.** Context chunks are prepended to the hit (`context: true`): "evidence anywhere" rises, while `passages[0]` — the evidence per ADR-003 — can become a context chunk. Read both numbers separately.
 - **Reference values from a private vault cannot be re-measured from the repo.** The tool chain itself can be checked with the demo corpus (also runs in CI):
 
 ```bash

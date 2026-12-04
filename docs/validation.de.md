@@ -19,7 +19,7 @@ Die Abnahme läuft über einen **selbst angelegten Fragenkatalog** (JSONL), geme
 | `answer` | erwarteter Status: `belegt` · `widersprüchlich` (auch ASCII `widerspruechlich`) · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt`. Bei `kind=authority` mit abgelöster Fassung im Ergebnis ist `widersprüchlich` richtig (beide Werte, Auflösung sichtbar) |
 
 - `kind=authority`: `expect` ist die **aktuell gültige** Quelle, `passage` trägt den aktuellen Wert.
-- `kind=coverage`: `expect` zeigt auf eine Nicht-Markdown-Datei — erwartet wird, dass sie als Ausschluss geführt wird (Coverage-Entscheidung).
+- `kind=coverage`: `expect` zeigt auf eine Datei, die **im Index** sein muss (z. B. eine wichtige Office-Datei seit ADR-013) — fehlt sie, verletzt der Lauf das Gate (Schutz vor stillem Scope-Verlust durch Ignore-Regeln, versteckte Ordner, Typfilter oder Größengrenzen). Gewollte Ausschlüsse prüft `wikitila.py manifest` (`.wikitila/source_manifest.json` führt sie nach Typ, Ignore, versteckt und Größe).
 - `kind=negativ`: `expect` leer, `answer=nicht_belegt`.
 
 ## Messung
@@ -32,7 +32,7 @@ Ebenen:
 
 1. **Datei-Recall** — steht eine erwartete Datei unter den Top-k? (R@1/R@3/R@5/R@10, MRR, Latenz)
 2. **Passagen-Präsenz** — trägt das Top-1-Ergebnis (volle Passagen) den antworttragenden Beleg?
-3. **Coverage & Negativ** — sind Nicht-Markdown-Dateien als Ausschluss geführt? Wird bei fehlendem Wissen abgewiesen (Abstention-Signal)?
+3. **Coverage & Negativ** — stehen erwartete Dateien im Index (Schutz vor stillem Scope-Verlust)? Wird bei fehlendem Wissen abgewiesen (Abstention-Signal)?
 4. **Antwortstatus** — liefert die Suche den im Feld `answer` erwarteten Status?
 
 **`--gate` (CI, Abnahme):** Exit 1, wenn ein positiv/authority-Fall nicht unter den Top-k steht, eine coverage-Datei fehlt, ein positiv/authority-Fall einen anderen Antwortstatus liefert oder ein Negativfall **ohne** Abstention-Signal bleibt. Dass Negativfälle trotzdem einen Treffer liefern, ist kein Gate-Kriterium: Das Antwort-Tor bleibt ein Signal, die Abstention trifft der Agent (ADR-005). Ein fehlerhafter Katalog (kein JSON, Pflichtfeld fehlt, unbekanntes `kind`) endet mit Exit 2 und Zeilennummer.
@@ -106,6 +106,10 @@ Feste Messwerte eines privaten Vaults (Recall, MRR, Latenz, Passagen-Quote, Test
 - **Ziele gehören zum Vault.** Die erste Messung ist die Baseline; `--min-r10` und `--min-mrr` prüfen sie. Ein Gate „jeder Fall muss treffen“ war auf einem großen Vault unbrauchbar.
 - **Recall ist nicht Antwortqualität.** Eine hohe Datei-Trefferquote ging mit einer niedrigen Passagen-Präsenz einher — deshalb misst `validate_catalog.py` beides getrennt.
 - **MRR blieb unter dem selbst gesetzten Ziel.** Er ist der empfindlichste Wert für Ranking-Änderungen und der offene Punkt B-010 im Backlog (`pm/BACKLOG.md`); `--explain` sagt je Fall, welcher Hebel weiterhilft.
+- **`antwortstatus.abweichungen` listet nur Abweichungen.** Erwartete Negativfälle (`nicht_belegt`) erscheinen dort nicht — für Abstentions-Messungen den `answer_status` je Fall aus `search --json` lesen und gegen den Katalog halten.
+- **Das Sweep-Raster beginnt bei 0,34 Abdeckung.** Eine Zelle ohne Fehl-Abstention kann darunter liegen — erst einen feineren eigenen Sweep laufen lassen, bevor Schwellen gelockert werden.
+- **Fehl-Abstentionen sind meist fehlende Begriffe, keine Schwellen-Frage.** In einem echten Vault lösten sie sich durch das Ergänzen der fehlenden Komposita an der kanonischen Stelle — ohne Schwellenänderung.
+- **`passage_widen` verschiebt den Beleg aus `passages[0]`.** Die Kontext-Chunks stehen vor dem Treffer (`context: true`): „Beleg irgendwo“ steigt, während `passages[0]` — der Beleg (ADR-003) — ein Kontext-Chunk werden kann. Beide Werte getrennt lesen.
 - **Referenzwerte aus einem privaten Vault sind aus dem Repo nicht nachmessbar.** Die Werkzeugkette selbst lässt sich mit dem Demo-Korpus prüfen (läuft auch in der CI):
 
 ```bash

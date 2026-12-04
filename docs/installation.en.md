@@ -31,7 +31,7 @@ Another interpreter: `PYTHON=/usr/bin/python3 ./install.sh …` or `PYTHON="py -
 
 `init` is the command behind it and suffices on its own: `python3 wikitila.py --root /path/to/project-folder init` (under Windows `py -3 wikitila.py … init` or `wikitila.cmd --root … init`). Since 0.5.0 `install.sh` is only the shell that selects the interpreter. `init` is idempotent, creates a missing target folder and exits 0 even if drift remains right after the build (concurrent writer) — it says so then.
 
-**Step 3 — Define exclusions.** Create `.graphifyignore` in the target folder (gitignore-like patterns, e.g. `Archive/`, `*Template_*.md`). The same file applies to search and graph.
+**Step 3 — Define exclusions.** Create `.graphifyignore` in the target folder (gitignore-like patterns, e.g. `Archive/`, `*Template_*.md`; comments: whole lines starting with `#` and inline comments after ` #` — a `#` without preceding whitespace stays part of the pattern). The same file applies to search and graph.
 
 **Step 4 — Test the search:**
 

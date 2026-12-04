@@ -389,7 +389,9 @@ def load_ignore(root: Path, cfg: dict) -> list[str]:
     f = root / cfg["corpus"]["ignore_file"]
     if f.exists():
         for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
-            line = line.strip()
+            # Kommentare: ganze Zeile mit '#' sowie Inline-Kommentar ab Leerzeichen/'#'.
+            # Ein '#' ohne Leerzeichen davor bleibt Teil des Musters (z. B. "notizen/#laufend.md").
+            line = re.split(r"\s+#", line, maxsplit=1)[0].strip()
             if line and not line.startswith("#"):
                 pats.append(line)
     return pats

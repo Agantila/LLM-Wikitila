@@ -827,7 +827,7 @@ class TestHaertung(unittest.TestCase):
         r = subprocess.run(vc + [str(HERE / "golden_catalog.example.jsonl")], capture_output=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("GATE: bestanden", r.stdout)
-        self.assertIn("Katalog: 8 Fälle", r.stdout)
+        self.assertIn("Katalog: 9 Fälle", r.stdout)
         self.assertIn("7/8 wie erwartet", r.stdout)   # B-010: „Pinterest“ liefert mit Vorgabe `belegt` (ADR-005)
         bad = self.root / "bad.jsonl"
         bad.write_text('{"q":"Welche Farbe ist die Akzentfarbe der Marke?","kind":"positiv","expect":["doku/fehlt.md"]}\n',
@@ -1692,6 +1692,23 @@ class TestRelease050(unittest.TestCase):
         _, out, _ = stille(W.cmd_lint, self.root, self.cfg, argparse.Namespace(all=True, json=True, path=None))
         self.assertEqual([f["path"] for f in json.loads(out)["files"]], ["sichtbar.md"])
 
+    def test_load_ignore_schneidet_inline_kommentare(self):
+        """B-091: 'copilot/  # Kommentar' galt bisher wörtlich als Muster und matchte nie — ein
+        stiller Scope-Leck. Inline-Kommentare (Leerzeichen + #) werden abgeschnitten; ein '#'
+        ohne Leerzeichen davor bleibt Teil des Musters."""
+        root = neues_verzeichnis(self)
+        make(root, {
+            "copilot/x.md": "# X\n\nText mit genug Worten für einen Abschnitt hier.\n",
+            "notizen/y.md": "# Y\n\nText mit genug Worten für einen Abschnitt hier.\n",
+            "notizen/#laufend.md": "# Laufend\n\nText mit genug Worten für einen Abschnitt hier.\n",
+            ".graphifyignore": "# Arbeitsordner\ncopilot/  # Copilot-Arbeitsordner\nnotizen/#laufend.md\n",
+        })
+        cfg = W.load_cfg(root)
+        stille(W.cmd_build, root, cfg)
+        with contextlib_closing(W.connect(root, cfg)) as c:
+            paths = sorted(p for (p,) in c.execute("select path from files"))
+        self.assertEqual(paths, ["notizen/y.md"])
+
     def test_include_hidden_nimmt_einzelne_namen_zurueck(self):
         make(self.root, {"wikitila.toml": '[corpus]\ninclude_hidden = [".trash", ".git"]\n',
                          ".git/x.md": "# Git\n\nText mit genug Worten für einen Abschnitt im Git-Ordner.\n",
@@ -1930,13 +1947,31 @@ class TestMessung050(unittest.TestCase):
         self.assertEqual(set(j), {"katalog", "index", "recall", "passagen", "coverage", "negativ", "antwortstatus",
                                   "unbekannte_typen"})   # 0.7.0 (B-066): type außerhalb der dokumentierten Werte
         self.assertEqual(j["unbekannte_typen"], [])
-        self.assertEqual((j["katalog"]["gesamt"], j["recall"]["r10"], j["recall"]["mrr"]), (8, 1.0, 1.0))
+        self.assertEqual((j["katalog"]["gesamt"], j["recall"]["r10"], j["recall"]["mrr"]), (9, 1.0, 1.0))
         self.assertEqual((j["antwortstatus"]["gesamt"], j["antwortstatus"]["ok"]), (8, 7))   # B-010: ein Negativfall mit Treffer
         r = self.messen("--gate")
         self.assertIn("R@10 1.00", r.stdout)
         self.assertIn("GATE: bestanden", r.stdout)
         j = json.loads(self.messen("--gate", "--json").stdout)
         self.assertEqual((j["gate"]["bestanden"], j["gate"]["verletzt"]), (True, []))
+
+    def test_coverage_inklusion_und_gate_ohne_positivfaelle(self):
+        """ADR-022 / B-092: kind=coverage verlangt die Datei IM Index (gewollte Ausschlüsse prüft
+        das Manifest); Recall/MRR greifen im Gate erst ab einem positiv/authority-Fall (n>0)."""
+        root = neues_verzeichnis(self)
+        make(root, {"doku/notiz.md": "---\ntitle: Notiz\ndescription: \"Notiz.\"\n---\n# Notiz\n\n"
+                                     "Ein Text mit genug Worten für einen Abschnitt hier.\n",
+                    "doku/daten.csv": "Name;Wert\nAlpha;1\n"})
+        self.assertEqual(cli("--root", str(root), "build").returncode, 0)
+        vc = [sys.executable, str(HERE / "validate_catalog.py"), "--root", str(root), "--gate", "--catalog"]
+        ok = self.katalog_datei([{"q": "Daten Tabelle", "kind": "coverage", "expect": ["doku/daten.csv"]}])
+        r = subprocess.run(vc + [ok], capture_output=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)   # nur coverage-Fälle: Recall/MRR greifen nicht
+        self.assertIn("GATE: bestanden", r.stdout)
+        fehlt = self.katalog_datei([{"q": "Daten Tabelle", "kind": "coverage", "expect": ["doku/fehlt.csv"]}])
+        r = subprocess.run(vc + [fehlt], capture_output=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("coverage-Datei(en) nicht im Index", r.stdout)
 
     def test_ziele_gehoeren_zum_vault(self):
         """Bisher scheiterte das Gate an jedem verfehlten Fall und war auf einem großen Vault unbrauchbar.
@@ -3059,6 +3094,87 @@ class TestSecondBrainAuditADR019(unittest.TestCase):
         r_strict = cli_utf8("--root", str(root), "verify", "wiki/zahlwort.md", "--strict-numbers", "--json")
         self.assertEqual(r_strict.returncode, 1)
         self.assertEqual(json.loads(r_strict.stdout)["counts"]["number_mismatch"], 1)
+
+    def test_verify_externe_quelle_ist_hinweis_kein_verstoss(self):
+        """ADR-021 / B-089: 'Quelle: <Name>' ohne lokales Dokument (Datenbank, Hersteller) und
+        'Quelle:' mitten im Fließtext sind externe Referenzen → Hinweis unattributed_quote,
+        kein quote_not_found, Exit 0."""
+        root = neues_verzeichnis(self)
+        make(root, {
+            "quelle/artikel.md": "---\ntitle: Artikel\ndescription: \"Artikel.\"\n---\n# Artikel\n\n"
+                                 "Ein Originalzitat aus einer Webquelle.\n",
+            "wiki/verweis.md": "---\ntitle: Verweis\ndescription: \"Verweis.\"\n---\n# Verweis\n\n"
+                               "Quelle: DailyMed, \"TIGER BALM ULTRA STRENGTH\".\n\n"
+                               "> **Active Ingredients**\n> | Wirkstoff | Anteil |\n> |---|---|\n"
+                               "> | Camphor (synthetic) | **11 %** |\n",
+            "wiki/fliesstext.md": "---\ntitle: Fliesstext\ndescription: \"Fliesstext.\"\n---\n# Fliesstext\n\n"
+                                  "Fettsäuremuster laut derselben Quelle: Ölsäure 39–60 %.\n\n"
+                                  "> Ein ausreichend langes Blockzitat ohne lokalen Verweis.\n",
+        })
+        for datei in ("wiki/verweis.md", "wiki/fliesstext.md"):
+            with self.subTest(datei=datei):
+                r = cli_utf8("--root", str(root), "verify", datei, "--json")
+                j = json.loads(r.stdout)
+                self.assertNotIn("quote_not_found", [v["code"] for v in j["violations"]])
+                self.assertIn("unattributed_quote", [n["code"] for n in j["notes"]])
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_verify_quelle_pfadform_bleibt_verstoss_und_satzpunkt_loest_auf(self):
+        """ADR-021: Pfadförmige Quelle-Verweise behalten die Prüfkraft (Tippfehler = Verstoß);
+        ein Satzpunkt am Tokenende hindert die Auflösung nicht."""
+        root = neues_verzeichnis(self)
+        make(root, {
+            "quelle/artikel.md": "---\ntitle: Artikel\ndescription: \"Artikel.\"\n---\n# Artikel\n\n"
+                                 "Ein Originalzitat aus einer Webquelle.\n",
+            "wiki/typo.md": "---\ntitle: Typo\ndescription: \"Typo.\"\n---\n# Typo\n\n"
+                            "Quelle: quelle/falsch.md\n\n"
+                            "> Ein ausreichend langes Blockzitat mit lokalem Verweis.\n",
+            "wiki/satzpunkt.md": "---\ntitle: Satzpunkt\ndescription: \"Satzpunkt.\"\n---\n# Satzpunkt\n\n"
+                                 "Laut Quelle: ../quelle/artikel.md.\n\n"
+                                 "> Ein Originalzitat aus einer Webquelle.\n",
+        })
+        r = cli_utf8("--root", str(root), "verify", "wiki/typo.md", "--json")
+        j = json.loads(r.stdout)
+        self.assertIn("quote_not_found", [v["code"] for v in j["violations"]])
+        self.assertEqual(r.returncode, 1)
+        r = cli_utf8("--root", str(root), "verify", "wiki/satzpunkt.md", "--json")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(r.stdout)["violations"], [])
+
+    def test_verify_gemischte_anfuehrungszeichen(self):
+        """ADR-021 / B-090: Zitate mit gemischten Anführungszeichen („…\", \"…“, „…”) werden
+        abgestreift und zeichenweise gegen die Quelle geprüft."""
+        satz = ("Wachs umhuellt die Pulverpartikel hydrophob und hemmt die Saeure-Base-Reaktion "
+                "(dieselbe Mechanik wie bei zu viel Oel).")
+        for offen, zu in (("„", "\""), ("\"", "“"), ("„", "”")):
+            with self.subTest(klammern=f"{offen}…{zu}"):
+                root = neues_verzeichnis(self)
+                make(root, {
+                    "quelle/wachs.md": "---\ntitle: Wachs\ndescription: \"Wachs.\"\n---\n# Wachs\n\n"
+                                       f"{satz}\n",
+                    "wiki/zitat.md": "---\ntitle: Zitat\ndescription: \"Zitat.\"\n---\n# Zitat\n\n"
+                                     f"> {offen}{satz}{zu}\n> — [[quelle/wachs]] (Vault, 2026-11-23)\n",
+                })
+                r = cli_utf8("--root", str(root), "verify", "wiki/zitat.md", "--json")
+                j = json.loads(r.stdout)
+                self.assertNotIn("quote_not_found", [v["code"] for v in j["violations"]])
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_verify_lokale_quelle_wird_weiterhin_geprueft(self):
+        """Regression zu ADR-021: ein Zitat, das nicht in der lokalen Quelle steht, ergibt
+        weiterhin quote_not_found (Exit 1) — die Prüfkraft geht nicht verloren."""
+        root = neues_verzeichnis(self)
+        make(root, {
+            "quelle/artikel.md": "---\ntitle: Artikel\ndescription: \"Artikel.\"\n---\n# Artikel\n\n"
+                                 "Das Paket Starter kostet 549 EUR.\n",
+            "wiki/falsch.md": "---\ntitle: Falsch\ndescription: \"Falsch.\"\n---\n# Falsch\n\n"
+                              "Laut [Artikel](../quelle/artikel.md):\n\n"
+                              "> Dieser Satz steht nirgendwo im verlinkten Originalartikel.\n",
+        })
+        r = cli_utf8("--root", str(root), "verify", "wiki/falsch.md", "--json")
+        j = json.loads(r.stdout)
+        self.assertIn("quote_not_found", [v["code"] for v in j["violations"]])
+        self.assertEqual(r.returncode, 1)
 
     def test_triage_sammelt_offene_faelle_und_exit_codes(self):
         """SB-5 / E6: triage bündelt abgelaufene stale_after, unbestätigte Register-Vorschläge,
