@@ -75,6 +75,7 @@ Answer fields: `results` (file, `heading`, `passages` = original passages, `scor
 - **`passages[0]` is the evidence (ADR-003):** if the answer is not in the first passage, read the other passages of the same file before abstaining — the right file with the answer in another section is the common case. Chunks marked `context: true` are neighbor context (`passage_widen`), not hits — with `passage_widen` on they come first in document order, so the evidence is the first passage *without* `context: true`.
 - **List questions:** on "which X exist?" a navigation or index page on rank 1 is correct — its links are the evidence, the answer lives in the linked pages. `term_coverage` is structurally unreachable for navigation pages and not a ranking error.
 - **Register lift without text hit (ADR-023):** a canonical file can be lifted by the register alone (`why` contains `kanonisch (Thema im Register)`, `trace.authority` names the triggering alias) — check that it actually answers the question before quoting it.
+- **Fallback ladder on `nicht_belegt`:** (1) rephrase with words from the corpus — `unmatched_terms` names the missing ones, `coverage "question"` checks cheaply; (2) `rg -i "term"` for exact strings, including file types outside the index; (3) `graphify explain`/`graphify path` for related files. Inside `search` the graph only expands existing text hits (links and shared entities of the top hits); when the text finds nothing, the graph adds nothing — so it is a separate step, and it only yields **candidates**: the evidence is the passage in the opened file. `graphify query` is no file finder (R@10 0.25). (4) Otherwise abstain.
 - **`score` is an RRF rank value** — never present it as confidence or a percentage.
 - **No write-back** of auto-generated answers as new knowledge without human review.
 
@@ -150,6 +151,10 @@ LLM-Wikitila — search, write, verification, and privacy contract in this folde
   term_coverage is meaningless for navigation pages.
   A canonical file can be lifted by the register without a text hit (why: "kanonisch (Thema im Register)"):
   check that it actually answers the question.
+  Fallback on nicht_belegt, in this order: rephrase with corpus words (unmatched_terms names the missing
+  ones; wikitila.py --root . coverage "question" checks cheaply), then rg -i "term" for exact strings, then
+  graphify explain "X" / graphify path "A" "B" for related files — the graph only yields candidates, the
+  evidence is the passage in the opened file; otherwise abstain. The graph never counts as evidence.
 - Write & intake gate: every new Markdown file starts with frontmatter (`title` and quoted `description`
   as flat lines; recommended `status`, `type`, `tags`). Before adopting a new or edited note, run:
   wikitila.py --root . preflight <file>   (checks lint + verify links/quotes/numbers + FTS5/register conflicts).

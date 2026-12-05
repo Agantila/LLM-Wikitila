@@ -41,7 +41,7 @@ Bleibt nach dem eigenen `build` Drift, schreibt gerade eine andere Sitzung: `che
 
 1. `python3 wikitila.py --root <ordner> search "<Frage>" -k 5 --json` liefert Datei, Überschrift, Passagen und Grund.
 2. Nur die genannten Dateien öffnen — die Originalpassage ist das Zitat.
-3. Zusammenhänge: `graphify path "A" "B"` und `graphify explain "X"` auf `graphify-out/graph.json` (nur wenn der Graph gebaut wurde).
+3. Zusammenhänge: `graphify path "A" "B"` und `graphify explain "X"` auf `graphify-out/graph.json` (nur wenn der Graph gebaut wurde). In `search` wirkt der Graph nur als Erweiterung vorhandener Text-Treffer — er ist kein Rückfall. Bei `nicht_belegt`: umformulieren (`unmatched_terms`, `coverage`) → `rg -i` → `graphify explain`/`path` für Kandidaten-Dateien → abstimmen; ein Graph-Ergebnis ist nie der Beleg, sondern die Passage in der geöffneten Datei.
 4. Flags lesen: `überholt durch …` → neuere Datei lesen; `kanonisch` → maßgebliche Quelle; `veraltet`/`Gültigkeit nicht bestätigt` → fachliche Gültigkeit offen.
 5. `Antwortstatus` lesen: `nicht_belegt` → keine belastbare Antwort; `widersprüchlich` → mehrere Werte mit Auflösung; `belegt_gueltigkeit_unbestaetigt` → Beleg da, Gültigkeit offen. Die Hinweise `Begriffe ohne Treffer …`, `Begriffe nicht im Top-1-Ergebnis …` und `Begriffe ohne ko-lokalen Beleg …` (`term_coverage`/`uncovered`) zeigen, wo der Agent selbst abstimmen muss. Vor der eigentlichen Suche kann `wikitila.py coverage "Frage"` die Abdeckung billig prüfen.
 6. `warnings` lesen: Die Warnung `N Datei(en)/Ordner beim letzten Build nicht lesbar — letzter Indexstand` heißt, dass ein Teil des Index von unbekannter Frische ist (siehe [Unlesbare Dateien](#unlesbare-dateien)).

@@ -19,6 +19,10 @@ LLM-Wikitila — search, write, verification, and privacy contract in this folde
   term_coverage is meaningless for navigation pages.
   A canonical file can be lifted by the register without a text hit (why: "kanonisch (Thema im Register)"):
   check that it actually answers the question.
+  Fallback on nicht_belegt, in this order: rephrase with corpus words (unmatched_terms names the missing
+  ones; wikitila.py --root . coverage "question" checks cheaply), then rg -i "term" for exact strings, then
+  graphify explain "X" / graphify path "A" "B" for related files — the graph only yields candidates, the
+  evidence is the passage in the opened file; otherwise abstain. The graph never counts as evidence.
 - Write & intake gate: every new Markdown file starts with frontmatter (`title` and quoted `description`
   as flat lines; recommended `status`, `type`, `tags`). Before adopting a new or edited note, run:
   wikitila.py --root . preflight <file>   (checks lint + verify links/quotes/numbers + FTS5/register conflicts).
