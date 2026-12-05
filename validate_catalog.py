@@ -42,7 +42,7 @@ Konfiguration trotzdem einen Treffer liefern, ist kein Gate-Kriterium (ADR-005).
 
 from __future__ import annotations
 
-import argparse, json, random, sys, time, unicodedata
+import argparse, json, random, re, sys, time, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -231,11 +231,63 @@ def teilen(gold: list[dict], holdout: float, seed: int) -> tuple[list[dict], lis
 
 
 # ---------- Messung ----------
+KNAPP_SCHWELLE = 0.05   # relativer BM25-Abstand, unter dem zwei Abschnitte derselben Datei als gleichwertig gelten
+
+
+def knapper_abstand(c, cfg, q: str, path: str) -> bool:
+    """Stabilität (ADR-024): Liegen die beiden besten Abschnitte der Top-1-Datei nach BM25 so nah
+    beieinander, dass eine andere Auswahlregel `passages[0]` ohne echten Relevanzunterschied
+    umstellen würde? Gemessen wird der relative Abstand der BM25-Werte; fehlt ein zweiter
+    Abschnitt oder der Abstand ist groß genug, ist der Fall stabil."""
+    try:
+        stem = bool((cfg.get("rank") or {}).get("stem_prefix", True))
+        fenster = W.bm25_fenster(c, q, stem)
+        if len(fenster) < 2:
+            return False
+        cids = [cid for cid, _ in fenster]
+        pfade = dict(c.execute("select cid, path from chunks where cid in ({})".format(",".join("?" * len(cids))), cids))
+        eigene = [score for cid, score in fenster if pfade.get(cid) == path]
+        if len(eigene) < 2:
+            return False
+        best, zweit = abs(eigene[0]), abs(eigene[1])
+        return best > 0 and (best - zweit) / best < KNAPP_SCHWELLE
+    except Exception:
+        return False
+
+
+def beleg_passage(treffer: dict) -> dict:
+    """Die Beleg-Passage eines Treffers (ADR-003/ADR-024): die erste Passage ohne `context: true`.
+    Bei der Vorgabe (`passage_widen = 0`) ist das `passages[0]`; mit `passage_widen` stehen Nachbar-Chunks
+    in Dokumentreihenfolge davor und gehören nicht zur Auswahl, die die Messgrößen bewerten."""
+    passagen = treffer.get("passages") or []
+    return next((p for p in passagen if not p.get("context")), passagen[0] if passagen else {})
+
+
+def frage_deckung(qt: list[str], text: str, stem: bool) -> float:
+    """Deckungsgrad (ADR-024): Anteil der Frage-Begriffe, die in `text` als Wort vorkommen — mit derselben
+    Stamm-Präfix-Regel wie die Suche (`fts_query`: ab 7 Zeichen ohne die letzten zwei). Ein Teilstring
+    zählt nicht ("rot" steckt nicht in "Brot"), sonst würde die Deckung überschätzt."""
+    if not qt:
+        return 1.0
+    woerter = set(re.findall(r"\w+", W.EX.normalize_text(text).lower()))
+
+    def drin(t: str) -> bool:
+        if t in woerter:
+            return True
+        return stem and len(t) >= 7 and any(w.startswith(t[:-2]) for w in woerter)
+
+    return sum(1 for t in qt if drin(t)) / len(qt)
+
+
 def messen(c, cfg, gold: list[dict], a) -> dict:
     """Misst den Katalog und liefert alle Werte in einem Objekt (Grundlage für Text- und JSON-Bericht)."""
     indexed = {p for (p,) in c.execute("select path from files")}
     ranks, lat, verfehlt, passagen_fehlend, erklaerungen, signale = [], [], [], [], [], []
     p_total = p_top1 = p_voll = p_topk = 0
+    p_passage0 = deckung_unter_1 = 0
+    deckungen: list[float] = []
+    knapp: list[dict] = []
+    stem_prefix = bool((cfg.get("rank") or {}).get("stem_prefix", True))
     cov_total = cov_da = 0
     cov_fehlend = []
     n_total = n_fp = n_signal = n_cov = 0
@@ -281,6 +333,18 @@ def messen(c, cfg, gold: list[dict], a) -> dict:
                     p_topk += 1
                 else:
                     passagen_fehlend.append({"q": g["q"], "passage": g["passage"], "top1": res[0]["path"] if res else "-"})
+                # ADR-024 (E2): die drei Messgrößen, mit denen eine Auswahlregel für passages[0] erst
+                # belastbar entschieden werden kann.
+                erste = beleg_passage(res[0]) if res else {}
+                erster_text = erste.get("heading", "") + " " + erste.get("body", "")
+                p_passage0 += any(kw in erster_text for kw in g["passage"])           # Belegquote (exakt wie top1_voll)
+                qt = W.tokens(g["q"])
+                if qt:
+                    deckung = frage_deckung(qt, erster_text, stem_prefix)            # Deckungsgrad
+                    deckungen.append(deckung)
+                    deckung_unter_1 += deckung < 1.0
+                if res and knapper_abstand(c, cfg, g["q"], res[0]["path"]):           # Stabilität
+                    knapp.append({"q": g["q"], "top1": res[0]["path"]})
         elif g["kind"] == "coverage":
             cov_total += 1
             for p in g["expect"]:
@@ -307,8 +371,9 @@ def messen(c, cfg, gold: list[dict], a) -> dict:
         "index": {"dateien": len(indexed)},
         "recall": {"n": n, **rec, "mrr": mrr, "p50_ms": round(W.pct(lat, 0.50) * 1000), "p95_ms": round(W.pct(lat, 0.95) * 1000),
                    "verfehlt": verfehlt},
-        "passagen": {"gesamt": p_total, "top1_snippet": p_top1, "top1_voll": p_voll, "topk_snippet": p_topk,
-                     "fehlend": passagen_fehlend},
+        "passagen": {"gesamt": p_total, "top1_snippet": p_top1, "top1_passage": p_passage0, "top1_voll": p_voll,
+                     "topk_snippet": p_topk, "top1_deckung": round(sum(deckungen) / len(deckungen), 3) if deckungen else None,
+                     "deckung_unter_1": deckung_unter_1, "knapp": knapp, "fehlend": passagen_fehlend},
         "coverage": {"gesamt": cov_total, "indexiert": cov_da, "fehlend": cov_fehlend},
         "negativ": {"gesamt": n_total, "falsch_positiv": n_fp, "signal": n_signal, "coverage_unter_1": n_cov,
                     "beispiele": n_beispiele, "ohne_signal": n_ohne},
@@ -324,9 +389,10 @@ def messen(c, cfg, gold: list[dict], a) -> dict:
 def gate_kriterien(erg: dict, a) -> list[str]:
     rec = erg["recall"]
     failed = []
-    if rec[f"r{a.k}"] < a.min_r10 - 1e-9:
+    # Recall/MRR nur bewerten, wenn der Katalog positiv/authority-Fälle hat (n=0 wäre sonst immer 0,00).
+    if rec["n"] > 0 and rec[f"r{a.k}"] < a.min_r10 - 1e-9:
         failed.append(f"Datei-Recall@{a.k} {rec[f'r{a.k}']:.2f} unter {a.min_r10:.2f}")
-    if a.min_mrr is not None and rec["mrr"] < a.min_mrr - 1e-9:
+    if rec["n"] > 0 and a.min_mrr is not None and rec["mrr"] < a.min_mrr - 1e-9:
         failed.append(f"MRR {rec['mrr']:.3f} unter {a.min_mrr:.3f}")
     if erg["coverage"]["fehlend"]:
         failed.append(f"{len(erg['coverage']['fehlend'])} coverage-Datei(en) nicht im Index")
@@ -356,6 +422,18 @@ def bericht(erg: dict, a) -> None:
     print(f"Top-1-Snippet (260 Zeichen): {pa['top1_snippet']}/{pa['gesamt']} ({pa['top1_snippet']/t:.0%})  |  "
           f"Top-1-Datei, volle Passagen: {pa['top1_voll']}/{pa['gesamt']} ({pa['top1_voll']/t:.0%})  |  "
           f"irgendein Top-{a.k}-Snippet: {pa['topk_snippet']}/{pa['gesamt']} ({pa['topk_snippet']/t:.0%})")
+    if pa["gesamt"]:
+        deck = pa["top1_deckung"]
+        deck_txt = f"{deck:.2f}" if deck is not None else "-"
+        print(f"ADR-024-Messgrößen für passages[0]:  Belegquote (volle erste Passage): {pa['top1_passage']}/{pa['gesamt']} "
+              f"({pa['top1_passage']/t:.0%})  |  Deckungsgrad (Frage-Begriffe in passages[0]): {deck_txt} "
+              f"(Fälle unter 1,0: {pa['deckung_unter_1']})  |  Stabilität: {pa['gesamt'] - len(pa['knapp'])}/{pa['gesamt']} "
+              f"ohne knappen Abstand")
+        if pa["knapp"]:
+            print(f"  knapper BM25-Abstand (< {KNAPP_SCHWELLE:.0%}) zwischen den beiden besten Abschnitten der Top-1-Datei —")
+            print("  eine andere Auswahlregel könnte passages[0] ohne echten Relevanzunterschied umstellen:")
+            for v in pa["knapp"]:
+                print(f"    - {v['q'][:70]}  (top1={v['top1']})")
     if pa["fehlend"]:
         print(f"  Beleg fehlt in allen Top-{a.k}-Snippets:")
         for v in pa["fehlend"]:
@@ -371,6 +449,12 @@ def bericht(erg: dict, a) -> None:
     print(f"Falsch-positive (keine Abstention): {ne['falsch_positiv']}/{ne['gesamt']} ({ne['falsch_positiv']/t:.0%})")
     print(f"Abstention-Signal vorhanden (unmatched_terms/top1_missing_terms): {ne['signal']}/{ne['gesamt']}")
     print(f"Coverage-Note < 1,0 (term_coverage/uncovered): {ne['coverage_unter_1']}/{ne['gesamt']}")
+    if ne["ohne_signal"]:
+        print("  Ohne Abstention-Signal bei voller Term-Deckung — die Stichwörter stehen im Korpus:")
+        for q in ne["ohne_signal"]:
+            print(f"    - {q[:70]}")
+        print("  Hinweis: Erst den Korpus auf die Stichwörter prüfen (Selbstverschleppung durch Test-Doku?),")
+        print("           erst dann Schwellen ändern — Korpus prüfen, dann Schwellen.")
     if ne["beispiele"]:
         print("  Beispiele (Frage -> gelieferter Treffer):")
         for b in ne["beispiele"]:

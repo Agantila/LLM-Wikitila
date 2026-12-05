@@ -1,0 +1,36 @@
+# ADR-024: `passages[0]` selection — measurement first, then a rule
+
+**Status:** accepted (2026-12-05, E2 — measurement first; metrics implemented in `validate_catalog.py`) · **Date:** 2026-12-05 · **Reference:** B-099, B-015, ADR-003, memory `passage-reorder-term-coverage-rejected`
+
+## Context
+
+`passages[0]` is the evidence an agent relies on (ADR-003). The second vault handoff measures on 29 positive cases: the full answer is in `passages[0]` in only ~45 % (13/29); it is fully present in *some* passage of the right file in 100 %; in 8/32 cases it sits in the **right document but a different section** — outside the chunks the search selected. The naive hypothesis (re-sort passages by query-term coverage) was implemented and measured **twice** with no effect (handoff: 14/32 unchanged, MRR 0.6277 → 0.6301; repo memory 2026-12-04: reordering rejected, passage-full got worse). Term coverage favors chunks with *many* query words, not chunks with *the answer*.
+
+Current selection (`wikitila.py:1384-1436`): per ranked file, value chunks of the register entry first, else the best FTS chunks (`best_chunks`, BM25-weighted title 6/heading 3/body 1), else the first chunk of the file; `passages[0]` is the primary chunk. Opt-in `[rank] passage_widen` prepends neighboring chunks as `context: true` — at the reference vault it lifts full-answer presence from 55 % to 67 % (B-015) but can displace the evidence from `passages[0]` (documented warning in `config.example.toml` since 2026-12-04).
+
+Forces: any selection rule needs a signal available to the tool at runtime; rules that switch between equal chunks deliver seemingly better numbers but unreliable evidence (Stabilität). And every rule competes with the existing opt-in (`passage_widen`) that already covers part of the gap.
+
+## Decision (accepted — E2, 2026-12-05)
+
+1. **Measurement first, then a rule.** `validate_catalog.py` now reports the three metrics for every positive/authority case with a `passage` assertion (JSON key `passagen`, text report section 2):
+   - **Belegquote** — `top1_passage`: the `passage` keyword occurs in the **full first passage** (`passages[0]` heading + body), not only in the 260-character snippet (`top1_snippet`).
+   - **Deckungsgrad** — `top1_deckung` (mean share of the question's tokens present as words in `passages[0]`, with the search's stem-prefix rule; substrings do not count — tightened in the review on 2026-12-05) plus `deckung_unter_1` (cases below 1.0).
+   - **Stabilität** — `knapp`: cases where the two best BM25 chunks of the top-1 file differ by less than 5 % (`KNAPP_SCHWELLE`) — a different selection rule could switch `passages[0]` without any real relevance difference. The report lists them.
+   The owner measures on the own catalog (calibration/holdout split per AGENTS.md §6); the rule is chosen afterwards.
+2. **Candidate rules to compare after measurement:** (a) heading-match preference — prefer chunks whose heading carries query terms (a signal already in the index, no re-chunking); (b) a chunking change (smaller or section-aligned chunks — touches what `build` produces → mandatory `INDEX_FORMAT` bump per ADR-006); (c) keep selection and raise `passage_widen` visibility (docs/agent prompt recommend the opt-in for answer-critical vaults).
+3. **No reordering by term coverage —** that variant is measured and rejected (handoff + repo memory).
+
+## Alternatives
+
+- **Implement the heading-match preference now:** rejected — unmeasured; repeats the rejected-reordering mistake of fixing on a synthetic case.
+- **Defer entirely and rely on `passage_widen`:** keeps the gap (33 % at the reference vault) but avoids any ranking risk; listed as a fallback in E2.
+- **Decision-model reranking of passages:** rejected a priori — no model in the runtime path (ADR-001), and decision models measured worse for ranking.
+
+## Folgen
+
+- The search path is unchanged; what changed is the measurement: three new fields inside `passagen` (JSON top-level keys and gate criteria untouched — `TestJsonContract`/`TestMessung050` hold the key sets).
+- If (b) wins later: `INDEX_FORMAT` bump + full rebuild signal (ADR-006/ADR-015) and a migration note.
+- Binding now: the three-metric requirement, the no-reordering constraint, and the rule candidates as the decision space for the follow-up decision after the owner measurement.
+
+## Addendum 2026-12-05 (review)
+Belegquote and Deckungsgrad measure the **evidence passage**: the first passage without `context: true` (`validate_catalog.beleg_passage`). With the default `passage_widen = 0` this is `passages[0]`; with widening, neighbour chunks precede the hit in document order and are not part of the selection being measured. Belegquote uses the same exact-substring rule as `top1_snippet`/`top1_voll` (it was case-insensitive before, so it could exceed `top1_voll`). Deckungsgrad counts whole words with the search's stem-prefix rule; substrings no longer count. The vault entry block states the same evidence rule for agents (ADR-025).

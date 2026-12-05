@@ -18,13 +18,13 @@ Report the detected `mode`, runtime capabilities (`fts5_available`, `pypdf_avail
 ## Phase 1 — Owner Decision Gate (ASK before writing)
 
 ### A. Decisions for ALL modes
-1. **Root & Scope:** Confirm canonical vault root, file extensions (default `.md`, `.txt`, stdlib Office `.docx`/`.xlsx`/`.pptx`/`.odt`/`.ods`/`.odp`/`.csv`/`.tsv`/`.rtf`; optional `.pdf` via `pip install pypdf`; opt-in `.html`/`.htm`), exclusions for `.graphifyignore` (`node_modules`, third-party code, copies, build outputs), and whether any hidden folder truly belongs in `[corpus] include_hidden` (deleted notes in `.trash/` must stay excluded).
+1. **Root & Scope:** Confirm canonical vault root, file extensions (default `.md`, `.txt`, stdlib Office `.docx`/`.xlsx`/`.pptx`/`.odt`/`.ods`/`.odp`/`.csv`/`.tsv`/`.rtf`; optional `.pdf` via `pip install pypdf`; opt-in `.html`/`.htm`), exclusions for `.graphifyignore` (`node_modules`, third-party code, copies, build outputs; comments are supported — whole lines starting with `#` and inline comments after ` #`), and whether any hidden folder truly belongs in `[corpus] include_hidden` (deleted notes in `.trash/` must stay excluded).
 2. **Cloud Drive Sync:** If `cloud_drive` is set, confirm `.wikitila/` is excluded from cloud sync and local placeholders are downloaded before `build`.
 3. **Privacy & Cloud Boundary (ADR-019):**
    - Review `notable_dirs.sensitive_candidates` with the owner: which folders belong in `[privacy] local_only` (or file frontmatter `cloud: deny`)?
    - Decide whether `[privacy] mask_contacts = true` (opt-in, ADR-016) is wanted alongside default `mask_secrets = true`.
    - Never enable `[privacy] allow_cloud_endpoints` or pass `--allow-cloud` without explicit owner approval.
-4. **Authority Register:** Identify authoritative files (prices, decisions, KPIs, specs), superseded files (`supersedes`/`superseded_by`), and time-dependent facts (`stale_after`). Remember: **only the human owner sets `authority_confirmed: true`**.
+4. **Authority Register:** Identify authoritative files (prices, decisions, KPIs, specs), superseded files (`supersedes`/`superseded_by`), and time-dependent facts (`stale_after`). Remember: **only the human owner sets `authority_confirmed: true`**. Hygiene (ADR-014/ADR-023): `id` and `scope` are word sets — any single question word lifts the canonical file, with or without a text hit. Keep `scope` precise, put intended trigger words into `aliases` (an entry there hits only when all its words are in the question), and do not raise `confirmed_boost` far above the RRF top (rank 1 ≈ 0.0164 at `rrf_k = 60`) without checking with `--explain` which Top-1 files it displaces.
 5. **Vault Entry Block:** Ask permission to anchor/update the canonical LLM-Wikitila contract in `AGENTS.md` or `CLAUDE.md` using [vault-entry-block.md](vault-entry-block.md).
 
 ### B. Extra decisions for `second_brain_migration` (Obsidian, PARA, Karpathy-Wiki, AIOS, legacy `.sbs/`)
@@ -84,6 +84,9 @@ python3 wikitila.py --root <folder> triage         # human decision queue (stale
      python3 validate_catalog.py --root <folder> --catalog <calibration.jsonl> --explain
      ```
    - Only enable `[rank] abstain_min_len` / `abstain_max_coverage` after `--sweep-gate` on calibration and confirmation on holdout.
+   - Read the `passages[0]` metrics (ADR-024): Belegquote (`passagen.top1_passage`), Deckungsgrad (`top1_deckung`, `deckung_unter_1`) and Stabilität (`knapp` — near-tie cases a different selection rule could flip). Together with passage presence they are the basis for any later decision on a selection rule.
+   - `kind=coverage` asserts index inclusion (ADR-022): the expected file must be in the index; deliberate exclusions are reviewed with `manifest`.
+   - If a negative case returns `belegt`, check the corpus first: the report prints `ohne_signal` cases (no abstention signal at full term coverage) — the self-contamination signature. Thresholds second.
 2. **Knowledge Graph (optional, navigation only — never an evidence source):**
    - Only with explicit owner approval; run `wikitila_graph.py run --dry-run` first and state estimated runtime (≈0.3 docs/s with Ollama).
    - Cloud OpenAI-compatible backends require explicit `--allow-cloud` (outbound text is masked, `local_only` / `cloud: deny` files are skipped, metadata logged to `graphify-out/wikitila_cloud_audit.jsonl`).

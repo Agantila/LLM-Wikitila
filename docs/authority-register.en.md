@@ -60,7 +60,9 @@ alias_match = "wort"                       # "teilstring" = behaviour before 0.7
 
 **Moving from 0.6.0:** Ranking and answer status can change — questions that were `belegt` only through `note` or a substring are now correctly `nicht_belegt`. Measure on your own catalog before releasing (`validate_catalog.py`), with and without `alias_match = "teilstring"`: the difference is exactly the cases that used to count as evidenced without a text hit. `aliases` is new: maintain entries where a topic is searched with other words than those in `scope`.
 
-**Confirmed entries lift more (`confirmed_boost`).** An entry with `authority_confirmed: true` lifts the canonical file to the level of the RRF top when the topic matches; unconfirmed ones (proposals) stay at the ordering floor value. The value (0.0175) is **not calibrated on a catalog**: check on your own catalog with `--explain` whether confirmed topics land on rank 1 before treating it as given.
+**Confirmed entries lift more (`confirmed_boost`).** An entry with `authority_confirmed: true` lifts the canonical file to the level of the RRF top when the topic matches; unconfirmed ones (proposals) stay at the ordering floor value (0.015). The value (0.0175) is **not calibrated on a catalog**: check on your own catalog with `--explain` whether confirmed topics land on rank 1 before treating it as given.
+
+**The boost scale.** The file score is the sum of RRF contributions `1/(rrf_k + rank + 1)` per result list; rank 1 at the default `rrf_k = 60` contributes `1/61 ≈ 0.0164`. The lift works as a **floor**: on a topic match the canonical file scores at least `confirmed_boost` — a value **above** the RRF top routinely displaces files whose text score sits between the RRF top and the boost (caution: a value like 0.05 is roughly three times the top). A value **below** the top only lifts files without any text hit. Before raising the value, check on your own catalog which Top-1 files it displaces (`--explain`), and choose the threshold with calibration/holdout ([validation](validation.en.md)).
 
 ## Validation on load
 

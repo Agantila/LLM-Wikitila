@@ -80,7 +80,8 @@ def _build_file_lookup(W, root: Path, cfg: dict) -> tuple[dict[str, str], dict[s
         rr = os.path.relpath(r, root).replace(os.sep, "/")
         rr = "" if rr == "." else rr
         dirs[:] = [d for d in dirs if not d.startswith(".git") and d != "node_modules"
-                   and W.versteckt_ok(d, cfg) and not W.ignored((rr + "/" + d).lstrip("/"), pats)]
+                   and W.versteckt_ok(d, cfg) and not W.ignored((rr + "/" + d).lstrip("/"), pats)
+                   and not W.ist_junction(os.path.join(r, d))]
         for n in files:
             rel = (rr + "/" + n).lstrip("/")
             if W.versteckt_ok(n, cfg) and not W.ignored(rel, pats) and W.inside_root(root, rel):
@@ -149,9 +150,24 @@ def _resolve_target(W, root: Path, cur_rel: str, raw_target: str, *, is_wiki: bo
     return None, False
 
 
+def _looks_like_path(raw: str, cfg: dict) -> bool:
+    """Pfadförmiger Verweis (ADR-021): enthält einen Pfadtrenner oder endet mit einer
+    Endung aus [corpus] include_ext — dann ist lokale Absicht anzunehmen."""
+    if "/" in raw or "\\" in raw:
+        return True
+    if "." not in raw:
+        return False
+    suffix = raw.rsplit(".", 1)[-1].lower()
+    exts = {str(e).lower().lstrip(".") for e in (cfg["corpus"]["include_ext"] or [])}
+    return bool(suffix) and suffix in exts
+
+
 def _extract_source_ref(W, root: Path, cur_rel: str, text: str,
-                        by_rel: dict[str, str], by_base: dict[str, list[str]]) -> tuple[str | None, str | None]:
-    """Sucht einen lokalen Quellenverweis in text. Rückgabe: (aufgelöster_pfad | None, roher_verweis | None)."""
+                        by_rel: dict[str, str], by_base: dict[str, list[str]],
+                        cfg: dict | None = None) -> tuple[str | None, str | None]:
+    """Sucht einen lokalen Quellenverweis in text. Rückgabe: (aufgelöster_pfad | None, roher_verweis | None).
+    ADR-021: Ein unauflösbarer, nicht pfadförmiger `Quelle:`-Verweis (Datenbank, Hersteller,
+    Fließtext) ist eine externe Referenz und wird wie ein fehlender Verweis behandelt (Hinweis)."""
     for m in _MDLINK_RE.finditer(text):
         res, ign = _resolve_target(W, root, cur_rel, m.group(1), is_wiki=False, by_rel=by_rel, by_base=by_base)
         if not ign:
@@ -162,10 +178,11 @@ def _extract_source_ref(W, root: Path, cur_rel: str, text: str,
             return res, m.group(1).split("|", 1)[0].split("#", 1)[0].strip()
     qm = _QUELLE_RE.search(text)
     if qm:
-        raw = qm.group(1).strip("`'\"()[]")
+        # Satzschluss-Zeichen am Tokenende abtrennen („Quelle: pfad/datei.md.“ mitten im Satz)
+        raw = qm.group(1).strip("`'\"()[]").rstrip(".:")
         if raw and not raw.lower().startswith(_EXTERNAL_PREFIXES):
             res, ign = _resolve_target(W, root, cur_rel, raw, is_wiki=False, by_rel=by_rel, by_base=by_base)
-            if not ign:
+            if not ign and (res is not None or (cfg is not None and _looks_like_path(raw, cfg))):
                 return res, raw
     return None, None
 
@@ -174,16 +191,20 @@ def _norm_ws(s: str) -> str:
     return re.sub(r"\s+", " ", EX.normalize_text(s)).strip()
 
 
+_QUOTE_OPEN = "„\"»‚'“"
+_QUOTE_CLOSE = "“\"«‘'”"
+
+
 def _strip_outer_quotes(s: str) -> str:
+    """Streift umschließende Anführungszeichen — auch gemischte Formen (ADR-021):
+    aus PDF-/Web-Kopien kommen oft „...\" oder \"...“, die gepaarte Listen nicht erfassen."""
     s = s.strip()
-    pairs = (("„", "“"), ("\"", "\""), ("»", "«"), ("‚", "‘"), ("'", "'"), ("“", "”"))
     changed = True
     while changed and len(s) >= 2:
         changed = False
-        for lo, hi in pairs:
-            if s.startswith(lo) and s.endswith(hi):
-                s = s[len(lo):-len(hi)].strip()
-                changed = True
+        if s[0] in _QUOTE_OPEN and s[-1] in _QUOTE_CLOSE:
+            s = s[1:-1].strip()
+            changed = True
     return s
 
 
@@ -312,7 +333,7 @@ def verify_file(W, root: Path, cfg: dict, rel: str, raw: str, *,
             src_raw: str | None = None
             quote_body_lines = list(non_empty)
             if _ATTR_PREFIX_RE.match(non_empty[-1]):
-                sr, sw = _extract_source_ref(W, root, rel, non_empty[-1], by_rel, by_base)
+                sr, sw = _extract_source_ref(W, root, rel, non_empty[-1], by_rel, by_base, cfg)
                 if sw is not None:
                     src_rel, src_raw = sr, sw
                     quote_body_lines = non_empty[:-1]
@@ -324,7 +345,7 @@ def verify_file(W, root: Path, cfg: dict, rel: str, raw: str, *,
                     if not cand.startswith(">") and not cand.startswith("#"):
                         prev_claim_line = cand
                     if src_raw is None:
-                        sr, sw = _extract_source_ref(W, root, rel, cand, by_rel, by_base)
+                        sr, sw = _extract_source_ref(W, root, rel, cand, by_rel, by_base, cfg)
                         if sw is not None:
                             src_rel, src_raw = sr, sw
                     break
@@ -332,7 +353,7 @@ def verify_file(W, root: Path, cfg: dict, rel: str, raw: str, *,
             if src_raw is None:
                 for fwd in range(end_lno, min(len(lines), end_lno + 2)):
                     if lines[fwd].strip():
-                        sr, sw = _extract_source_ref(W, root, rel, lines[fwd].strip(), by_rel, by_base)
+                        sr, sw = _extract_source_ref(W, root, rel, lines[fwd].strip(), by_rel, by_base, cfg)
                         if sw is not None:
                             src_rel, src_raw = sr, sw
                         break

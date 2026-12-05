@@ -19,7 +19,7 @@ Die Abnahme läuft über einen **selbst angelegten Fragenkatalog** (JSONL), geme
 | `answer` | erwarteter Status: `belegt` · `widersprüchlich` (auch ASCII `widerspruechlich`) · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt`. Bei `kind=authority` mit abgelöster Fassung im Ergebnis ist `widersprüchlich` richtig (beide Werte, Auflösung sichtbar) |
 
 - `kind=authority`: `expect` ist die **aktuell gültige** Quelle, `passage` trägt den aktuellen Wert.
-- `kind=coverage`: `expect` zeigt auf eine Nicht-Markdown-Datei — erwartet wird, dass sie als Ausschluss geführt wird (Coverage-Entscheidung).
+- `kind=coverage`: `expect` zeigt auf eine Datei, die **im Index** sein muss (z. B. eine wichtige Office-Datei seit ADR-013) — fehlt sie, verletzt der Lauf das Gate (Schutz vor stillem Scope-Verlust durch Ignore-Regeln, versteckte Ordner, Typfilter oder Größengrenzen). Gewollte Ausschlüsse prüft `wikitila.py manifest` (`.wikitila/source_manifest.json` führt sie nach Typ, Ignore, versteckt und Größe).
 - `kind=negativ`: `expect` leer, `answer=nicht_belegt`.
 
 ## Messung
@@ -31,8 +31,8 @@ python3 validate_catalog.py --root . --catalog golden_catalog.jsonl [--gate]
 Ebenen:
 
 1. **Datei-Recall** — steht eine erwartete Datei unter den Top-k? (R@1/R@3/R@5/R@10, MRR, Latenz)
-2. **Passagen-Präsenz** — trägt das Top-1-Ergebnis (volle Passagen) den antworttragenden Beleg?
-3. **Coverage & Negativ** — sind Nicht-Markdown-Dateien als Ausschluss geführt? Wird bei fehlendem Wissen abgewiesen (Abstention-Signal)?
+2. **Passagen-Präsenz** — trägt das Top-1-Ergebnis (volle Passagen) den antworttragenden Beleg? Für `passages[0]` — den Beleg, auf den sich ein Agent verlässt (ADR-003) — kommen seit ADR-024 drei Messgrößen dazu: **Belegquote** (`top1_passage`: ein `passage`-Stichwort steht in der **vollen ersten Passage**, nicht nur im 260-Zeichen-Snippet), **Deckungsgrad** (`top1_deckung`: mittlerer Anteil der Frage-Begriffe, die in `passages[0]` als Wort vorkommen — Stamm-Präfix wie die Suche, Teilstrings zählen nicht —, dazu `deckung_unter_1`) und **Stabilität** (`knapp`: Fälle, in denen die beiden besten BM25-Abschnitte der Top-1-Datei weniger als 5 % auseinanderliegen — eine andere Auswahlregel könnte `passages[0]` ohne echten Relevanzunterschied umstellen). Gemessen wird die Beleg-Passage — die erste Passage ohne `context: true`, bei der Vorgabe also `passages[0]` —, exakt wie die übrigen Passagen-Werte (Groß-/Kleinschreibung zählt), damit `passage_widen` die Auswahl nicht verfälscht. Sie sind die Grundlage, um eine Auswahlregel für `passages[0]` am eigenen Katalog zu entscheiden; die Umsortierung nach Term-Deckung bleibt verworfen.
+3. **Coverage & Negativ** — stehen erwartete Dateien im Index (Schutz vor stillem Scope-Verlust)? Wird bei fehlendem Wissen abgewiesen (Abstention-Signal)?
 4. **Antwortstatus** — liefert die Suche den im Feld `answer` erwarteten Status?
 
 **`--gate` (CI, Abnahme):** Exit 1, wenn ein positiv/authority-Fall nicht unter den Top-k steht, eine coverage-Datei fehlt, ein positiv/authority-Fall einen anderen Antwortstatus liefert oder ein Negativfall **ohne** Abstention-Signal bleibt. Dass Negativfälle trotzdem einen Treffer liefern, ist kein Gate-Kriterium: Das Antwort-Tor bleibt ein Signal, die Abstention trifft der Agent (ADR-005). Ein fehlerhafter Katalog (kein JSON, Pflichtfeld fehlt, unbekanntes `kind`) endet mit Exit 2 und Zeilennummer.
@@ -106,6 +106,11 @@ Feste Messwerte eines privaten Vaults (Recall, MRR, Latenz, Passagen-Quote, Test
 - **Ziele gehören zum Vault.** Die erste Messung ist die Baseline; `--min-r10` und `--min-mrr` prüfen sie. Ein Gate „jeder Fall muss treffen“ war auf einem großen Vault unbrauchbar.
 - **Recall ist nicht Antwortqualität.** Eine hohe Datei-Trefferquote ging mit einer niedrigen Passagen-Präsenz einher — deshalb misst `validate_catalog.py` beides getrennt.
 - **MRR blieb unter dem selbst gesetzten Ziel.** Er ist der empfindlichste Wert für Ranking-Änderungen und der offene Punkt B-010 im Backlog (`pm/BACKLOG.md`); `--explain` sagt je Fall, welcher Hebel weiterhilft.
+- **`antwortstatus.abweichungen` listet nur Abweichungen.** Erwartete Negativfälle (`nicht_belegt`) erscheinen dort nicht — für Abstentions-Messungen den `answer_status` je Fall aus `search --json` lesen und gegen den Katalog halten.
+- **Das Sweep-Raster beginnt bei 0,34 Abdeckung.** Eine Zelle ohne Fehl-Abstention kann darunter liegen — erst einen feineren eigenen Sweep laufen lassen, bevor Schwellen gelockert werden.
+- **Fehl-Abstentionen sind meist fehlende Begriffe, keine Schwellen-Frage.** In einem echten Vault lösten sie sich durch das Ergänzen der fehlenden Komposita an der kanonischen Stelle — ohne Schwellenänderung.
+- **`passage_widen` verschiebt den Beleg aus `passages[0]`.** Die Kontext-Chunks stehen vor dem Treffer (`context: true`): „Beleg irgendwo“ steigt, während `passages[0]` — der Beleg (ADR-003) — ein Kontext-Chunk werden kann. Beide Werte getrennt lesen. Agenten zitieren dann die erste Passage ohne `context: true`; `heading` und `snippet` des Treffers gehören immer zu ihr, und die ADR-024-Messgrößen bewerten dieselbe Passage.
+- **`term_coverage` ist für Navigationsseiten bedeutungslos.** Eine Index-/Navigationsseite enthält Links, keine Inhalte — `cov = 0` bei einer Listenfrage ist eine Eigenschaft der Metrik, kein Ranking-Fehler. Der Top-1-Navigationsseite ist die richtige Antwort auf „welche Seiten gibt es zu X?“; ihre Links sind der Beleg. Katalogfälle, die eine Liste erwarten, nicht über `cov` bewerten.
 - **Referenzwerte aus einem privaten Vault sind aus dem Repo nicht nachmessbar.** Die Werkzeugkette selbst lässt sich mit dem Demo-Korpus prüfen (läuft auch in der CI):
 
 ```bash
@@ -121,4 +126,4 @@ Der Beispielkatalog enthält jede Frageart und einen Negativfall, der mit Vorgab
 - Ein selbst angelegter Katalog enthält Verzerrungen durch Fragenwahl und bekannte Inhalte; er wird bei neuen Erkenntnissen erweitert.
 - Nahe-am-Thema-Negative („Safe Zones für Pinterest“) sind ohne Semantik nicht lexikalisch abweisbar — ihre Stichwörter stehen oft selbst im Korpus, und Modelle wurden gemessen schlechter. Die Signale `unmatched_terms`/`top1_missing_terms` liefern dem Agenten die Diskriminanz; die Abstention trifft der Agent.
 - Datei-Recall ist **kein** Nachweis für Antwortqualität — deshalb werden Passage und Status getrennt gemessen.
-- Schreibst du Negativ-Teststichwörter („Pinterest“, „Snapchat“ …) in eine indexierte Messdoku, sind sie fortan im Korpus „vorhanden“ und die lexikalische Abstention erkennt sie nicht mehr als fehlend.
+- Schreibst du Negativ-Teststichwörter („Pinterest“, „Snapchat“ …) in eine indexierte Messdoku, sind sie fortan im Korpus „vorhanden“ und die lexikalische Abstention erkennt sie nicht mehr als fehlend. Der Testfall-Bestand gehört außerhalb des Suchbereichs oder in einen ausgenommenen Ordner: Katalog-Dateien (`*.jsonl`) liegen schon in der Vorgabe außerhalb des Scopes, und eigene Test-Notizen schließt die Ausschlussliste aus (`.graphifyignore`, siehe [operations](operations.de.md)). **Faustregel:** Liefert ein Negativfall `belegt`, erst den Korpus auf das Stichwort prüfen (`validate_catalog.py` meldet solche Fälle unter „ohne Abstention-Signal“ mit voller Term-Deckung) und erst dann Schwellen ändern — Korpus prüfen → dann Schwellen.

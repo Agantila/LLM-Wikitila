@@ -31,6 +31,8 @@ rrf_k = 60
 confirmed_boost = 0.0175   # authority_confirmed: true im Register hebt die kanonische Datei bei Themen-Treffer auf
                             # RRF-Spitzenniveau; unconfirmed (Vorschlag) bleibt beim einordnenden Bodenwert 0.015.
                             # Der Wert ist nicht am Katalog kalibriert: am eigenen Katalog messen und dann festlegen.
+                            # Skala: RRF-Beitrag von Rang 1 ist 1/(rrf_k+1) = 1/61 ≈ 0,0164 — die Hebung ist ein
+                            # Boden; Werte deutlich über der Spitze verdrängen Dateien mit höherem Text-Score.
 stem_prefix = true         # "Anzeigen" findet "Anzeige": Wortstamm-Präfix bei Wörtern ab 7 Zeichen
 superseded_factor = 0.8    # Dateien mit superseded_by im Frontmatter rutschen nach hinten
 chunks_per_file = 1        # wie viele Chunk-Treffer je Datei in den Score eingehen; 1 gemessen am besten (3: MRR −0,08)
@@ -38,7 +40,9 @@ abstain_min_len = 0        # Antwort-Tor-Regel (ADR-008), Opt-in: 0 = aus. Sonst
                             # dieser Länge plus Term-Abdeckung unter abstain_max_coverage ergibt nicht_belegt.
                             # Schwellen erst am Kalibrierungs- und Holdout-Katalog messen (validate_catalog.py --sweep-gate).
 abstain_max_coverage = 0.5
-passage_widen = 0          # Kontext-Erweiterung (Opt-in, 0 = aus): ±N Nachbar-Chunks derselben Datei überlappungsfrei anfügen
+passage_widen = 0          # Kontext-Erweiterung (Opt-in, 0 = aus): ±N Nachbar-Chunks derselben Datei überlappungsfrei anfügen.
+                            # Die Kontext-Chunks stehen VOR dem Treffer (context: true) und können den Beleg aus
+                            # passages[0] verdrängen (ADR-003) — „Beleg irgendwo“ und „Beleg in passages[0]“ getrennt lesen.
 
 [graph]
 use_links = true           # Link-Graph aus Dateinamen, Wikilinks, Markdown-Links, ADR-Nummern (ohne LLM)

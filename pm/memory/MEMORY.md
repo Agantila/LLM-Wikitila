@@ -17,6 +17,8 @@ Eine Zeile pro Eintrag. Format und Regeln: `AGENTS.md` Abschnitt 5.
 - [Indexformat: Hash reicht nicht](indexformat-hash-reicht-nicht.md) — Parser-Änderungen über `INDEX_FORMAT` (ADR-006), Konfigurationsoptionen über `VERARBEITUNGSOPTIONEN` (ADR-015, seit 0.7.0)
 - [Katalog-Feld answer war ungeprüft](katalog-answer-feld-war-ungeprueft.md) — Authority-Fälle mit abgelöster Fassung sind `widersprüchlich`, nicht `belegt`; zweite Instanz `type` (B-066)
 - [Chunk-Summe verschlechtert Ranking](chunk-summe-verschlechtert-ranking.md) — bester Chunk je Datei: MRR 0,764 statt 0,682; Abdeckungs-Bonus ebenfalls schlechter; zweite Instanz Register-Alias (B-050)
+- [Passagen-Umsortierung nach Term-Deckung verworfen](passage-reorder-term-coverage-rejected.md) — gemessen 2026-12-04: kein Gewinn für `passages[0]`, Passagen-voll schlechter; echter Hebel ist das Datei-Ranking; Auswahlregel nur per ADR (B-015)
+- [Boost-Boden verdrängt oberhalb der RRF-Spitze](boost-floor-displaces-above-rrf-top.md) — Skala `1/(rrf_k+Rang+1)`, Vorgabe bindet nur darunter, zwei Fix-Varianten am echten Korpus gemessen schlechter; Designfrage in ADR-023 (B-094/B-095)
 - [Windows: python3 ist Store-Stub](windows-python3-ist-store-stub.md) — Interpreter per echtem Aufruf wählen, nicht per `command -v`; CI auf `windows-latest` bestätigt es seit PR #5
 - [Graphify-Interna: concept, Verstecktes, Cache-Schlüssel](graphify-interna-concept-und-versteckte.md) — kein `file_type: concept`, alles Versteckte aus, Cache = Inhalt + Pfad
 - [Reasoning-Modelle liefern kein JSON](reasoning-modelle-liefern-kein-json.md) — Thinking abschalten, sonst leere Antworten
@@ -25,3 +27,5 @@ Eine Zeile pro Eintrag. Format und Regeln: `AGENTS.md` Abschnitt 5.
 - [PYTHONIOENCODING maskiert Kodierungstests](pythonioencoding-maskiert-kodierungstests.md) — Kodierungs-Gate nur mit `env -u PYTHONIOENCODING` echt; in der CI und in `tools/gates.sh` seit 0.7.0
 - [Sub-Agents: Spuren mit Dateibesitz](sub-agenten-spuren-mit-dateibesitz.md) — getrennte Dateirechte, Worktrees, jeden Diff selbst lesen
 - [Statistik-Zahlen nicht in Instruktionen](statistik-zahlen-nicht-in-instruktionen.md) — verweisbasiert lösen; Regel steht seit 0.7.0 im Eintrittsblock, AGENTS.md §6 und Metaprompt (B-062)
+- [os.walk folgt Windows-Junctions](os-walk-folgt-windows-junctions.md) — jeder Walk prüft `ist_junction()`, sonst Inhalte von außerhalb des Ordners und Schleifen (ADR-004)
+- [Graphify-Ignore: nur ganze Kommentarzeilen](graphify-ignore-nur-ganze-kommentarzeilen.md) — Scope-Regeln aus Wikitilas Walks erreichen Graphifys detect() nicht automatisch

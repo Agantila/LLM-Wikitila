@@ -31,7 +31,7 @@ Anderer Interpreter: `PYTHON=/usr/bin/python3 ./install.sh …` oder `PYTHON="py
 
 `init` ist der Befehl dahinter und genügt auch allein: `python3 wikitila.py --root /pfad/zum/projekt-ordner init` (unter Windows `py -3 wikitila.py … init` oder `wikitila.cmd --root … init`). `install.sh` ist seit 0.5.0 nur noch die Hülle, die den Interpreter wählt. `init` ist idempotent, legt einen fehlenden Ziel-Ordner an und endet mit Exit 0, auch wenn direkt nach dem Build Drift bleibt (gleichzeitiger Schreiber) — das sagt es dann.
 
-**Schritt 3 — Ausschlüsse festlegen.** Im Ziel-Ordner `.graphifyignore` anlegen (gitignore-ähnliche Muster, z. B. `Archiv/`, `*Template_*.md`). Dieselbe Datei gilt für Suche und Graph.
+**Schritt 3 — Ausschlüsse festlegen.** Im Ziel-Ordner `.graphifyignore` anlegen (gitignore-ähnliche Muster, z. B. `Archiv/`, `*Template_*.md`; Kommentare: ganze Zeilen mit `#` sowie Inline-Kommentare hinter ` #` — ein `#` ohne Leerzeichen davor bleibt Teil des Musters). Dieselbe Datei gilt für Suche und Graph.
 
 **Schritt 4 — Suche testen:**
 

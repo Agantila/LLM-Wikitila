@@ -28,8 +28,10 @@ Follow this exact order and NEVER write, overwrite, or delete anything before ow
    `verify --all`, and `triage`. Optional knowledge graph only with explicit owner approval (`--dry-run` first;
    cloud backends only with explicit `--allow-cloud`).
 4. ACCEPTANCE & REPORT: Validate with a split JSONL question catalog (`validate_catalog.py --split`,
-   calibration vs. holdout; never write negative-test keywords into indexed docs; never write fixed stock
-   or graph counts into `AGENTS.md`/`CLAUDE.md`). Deliver an evidence-per-line closing report.
+   calibration vs. holdout; read the report hints — `ohne_signal` means the negative keywords are in
+   the corpus — and the three `passages[0]` metrics; never write negative-test keywords into indexed
+   docs; never write fixed stock or graph counts into `AGENTS.md`/`CLAUDE.md`). Deliver an
+   evidence-per-line closing report.
 ```
 
 > **Migrating from legacy `.sbs/` or upgrading from `0.5.x`/`0.6.x`?** The Universal Bootstrap Prompt above replaces the separate setup and upgrade prompts (ADR-020). Detailed per-mode checklists live in one single source of truth: [skills/llm-wikitila/references/onboarding-and-upgrade.md](../skills/llm-wikitila/references/onboarding-and-upgrade.md).
@@ -70,6 +72,9 @@ Answer fields: `results` (file, `heading`, `passages` = original passages, `scor
 - **Four answer statuses:** `belegt` · `widersprüchlich` (name both values with sources and resolution) · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt` ("not reliably evidenced in the repository" — never "does not exist").
 - **Abstention:** `nicht_belegt` on an empty result — and never ask an empty question in the first place (exit 2, a usage error is not an answer status). Search joins terms with OR and almost always finds something: `belegt` means „a hit matches one term“, not „the question is answered“. With `unmatched_terms` (term unknown to the whole index), `top1_missing_terms` (term missing from the top-1 result, e.g. "pinterest") and low `term_coverage`, abstain yourself: the passage then does not support the question. If the vault has the answer gate rule switched on (`[rank] abstain_min_len`), `trace.gate` names the unknown term that led to `nicht_belegt`.
 - **Flags:** `überholt durch …` → read the successor; `kanonisch` → authoritative source; `veraltet`/`Gültigkeit nicht bestätigt` → leave validity open.
+- **`passages[0]` is the evidence (ADR-003):** if the answer is not in the first passage, read the other passages of the same file before abstaining — the right file with the answer in another section is the common case. Chunks marked `context: true` are neighbor context (`passage_widen`), not hits — with `passage_widen` on they come first in document order, so the evidence is the first passage *without* `context: true`.
+- **List questions:** on "which X exist?" a navigation or index page on rank 1 is correct — its links are the evidence, the answer lives in the linked pages. `term_coverage` is structurally unreachable for navigation pages and not a ranking error.
+- **Register lift without text hit (ADR-023):** a canonical file can be lifted by the register alone (`why` contains `kanonisch (Thema im Register)`, `trace.authority` names the triggering alias) — check that it actually answers the question before quoting it.
 - **`score` is an RRF rank value** — never present it as confidence or a percentage.
 - **No write-back** of auto-generated answers as new knowledge without human review.
 
@@ -79,10 +84,14 @@ Answer fields: `results` (file, `heading`, `passages` = original passages, `scor
 - **Only the human owner** sets `authority_confirmed: true`, `verified_at`, `authority`, `supersedes`.
 - Also update the file frontmatter (`supersedes`/`superseded_by`) on supersession.
 - Check `stale_after` dates monthly.
+- **Hygiene (ADR-014/ADR-023):** `id` and `scope` are word sets — any single question word lifts the canonical file, with or without a text hit. Keep `scope` precise and put intended trigger words into `aliases` (an entry there hits only when all its words are in the question). The lift is a floor on the RRF scale (`1/(rrf_k + rank + 1)`; rank 1 ≈ 0.0164 at `rrf_k = 60`) — do not raise `confirmed_boost` far above that top without measuring which Top-1 files it displaces (`--explain`).
 
 ## 5. Validation
 
 - Create a question catalog (JSONL, schema: `docs/validation.en.md`), split it with `--split` into calibration and holdout, and measure with `python3 validate_catalog.py --root . --catalog <calibration> --explain` (file recall, passage presence, coverage/negatives, answer status; missed cases by class).
+- For `passages[0]` the report carries three metrics (ADR-024): **Belegquote** (`passagen.top1_passage`), **Deckungsgrad** (`top1_deckung`, `deckung_unter_1`) and **Stabilität** (`knapp` — near-tie cases a different selection rule could flip). Read them together with passage presence; they are the basis for any later decision on a selection rule.
+- `kind=coverage` asserts index inclusion (ADR-022): the expected file must be in the index; deliberate exclusions are reviewed with `manifest`.
+- If a negative case returns `belegt`, check the corpus first: the report prints cases without abstention signal at full term coverage (`ohne_signal`) — that is the self-contamination signature. Only then touch thresholds.
 - Targets belong to the vault: the first measurement is the baseline, `--gate --min-r10 X --min-mrr Y` checks it. Choose thresholds for the answer gate with `--sweep-gate` on the calibration part only and confirm them on the holdout.
 - Fixed measurement values do not belong in documentation or instructions: they age with every run. The current state of the tool chain is in the CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)), that of the owner catalog in `pm/STATUS.md`; the lessons from the measurements in `docs/validation.en.md`. MRR stayed below the self-set target in the owner measurement (backlog B-010).
 - File recall is **not** proof of answer quality.
@@ -110,7 +119,9 @@ python3 wikitila_graph.py run --backend openai --url https://api.provider.exampl
 
 - No vector store for corpora up to several tens of thousands of sections (embeddings measurably unnecessary).
 - Decision models are **not** rankers/answer gates (measured worse) — at most maintenance-lint candidates.
-- Never write negative-test keywords ("Pinterest", "Snapchat" …) into indexed docs — afterwards they are "present" in the corpus and lexical abstention can no longer detect them.
+- Never write negative-test keywords ("Pinterest", "Snapchat" …) into indexed docs — afterwards they are "present" in the corpus and lexical abstention can no longer detect them. Keep test notes and catalogs outside the scope (catalog `*.jsonl` files are outside the default scope; `.graphifyignore` excludes the rest).
+- Quote local sources as `[[wikilink]]` or `[text](path)`. A bare `Quelle: <name>` is an external reference (hint `unattributed_quote`); a path-shaped token that does not resolve stays a violation (ADR-021).
+- `.graphifyignore` supports comments: whole lines starting with `#` and inline comments after ` #` (a `#` without preceding whitespace stays part of the pattern).
 - The index contains full text → `.wikitila/` stays in `.gitignore`. The same for `graphify-out/` (graph cache, raw answers with document text) — `init` adds both; run `init` once on an existing folder.
 - Do not record stock and measurement figures (files, nodes, edges, catalog values) as fixed values in the target folder’s `AGENTS.md`/`CLAUDE.md` or in session notes: they age with every run. Instructions point to the live retrieval (`status`, `graphify-out/GRAPH_REPORT.md`).
 - A changed index option (`max_chunk_chars`, `min_chunk_chars`, `max_extracted_chars`, `frontmatter_fields`) takes effect only with the next `build`, which then rebuilds in full; `check`, `status` and `doctor` report the change until then (`options_changed`, `INDEX_OPTIONEN`).
@@ -132,9 +143,18 @@ LLM-Wikitila — search, write, verification, and privacy contract in this folde
   Do not trust belegt blindly: read unmatched_terms, top1_missing_terms, and term_coverage;
   if a term is missing or the passage does not answer the question, explain the abstention yourself.
   score is an RRF rank value, not a confidence.
+  passages[0] is the evidence (ADR-003) — with passage_widen the first passage without context: true
+  (context chunks are neighbors, not hits); if the answer is not in it, read the other passages of
+  the same file before abstaining.
+  List questions ("which X exist?"): a navigation/index Top-1 is correct — its links are the evidence;
+  term_coverage is meaningless for navigation pages.
+  A canonical file can be lifted by the register without a text hit (why: "kanonisch (Thema im Register)"):
+  check that it actually answers the question.
 - Write & intake gate: every new Markdown file starts with frontmatter (`title` and quoted `description`
   as flat lines; recommended `status`, `type`, `tags`). Before adopting a new or edited note, run:
   wikitila.py --root . preflight <file>   (checks lint + verify links/quotes/numbers + FTS5/register conflicts).
+  Quote local sources as [[wikilink]] or [text](path); a bare `Quelle: <name>` counts as an external
+  reference (hint) unless it looks like a path.
 - Maintenance & human queue: periodically run wikitila.py --root . verify --all and
   wikitila.py --root . triage (expired stale_after, unconfirmed register proposals, conflicts, unreadable sources).
   Only the human owner sets authority_confirmed: true.

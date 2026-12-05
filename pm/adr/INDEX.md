@@ -19,5 +19,11 @@
 | [ADR-015](ADR-015-index-verarbeitungs-fingerabdruck.md) | Der Index merkt sich die Verarbeitungsoptionen und baut neu, wenn sie sich ändern | angenommen (2026-12-02) | 2026-12-01 |
 | [ADR-016](ADR-016-mask-contacts-opt-in.md) | Kontaktdaten maskieren nur auf ausdrückliches Opt-in (`mask_contacts`) | angenommen (2026-12-02) | 2026-12-01 |
 | [ADR-017](ADR-017-frontmatter-felder-opt-in.md) | Weitere Frontmatter-Felder werden nur auf Opt-in durchsuchbar (`frontmatter_fields`) | vorgeschlagen — als Messinstrument in 0.7.0 enthalten; Annahme oder Ablehnung als Vorgabe erst nach der Owner-Messung (E5) | 2026-12-01 |
+| [ADR-018](ADR-018-mehrsprachige-suche-und-stoppwoerter.md) | Mehrsprachige Suche ohne externe Übersetzungsdienste (Stoppwort-Profile, FTS5-Tokenizer, lokales Glossar) | vorgeschlagen (wartet auf E1–E6; Plan `pm/plans/2026-12-02-mehrsprachigkeit.md`) | 2026-12-02 |
 | [ADR-019](ADR-019-belegpruefung-freshness-und-cloud-grenze.md) | Schreibseitige Belegprüfung (`verify`), Menschen-Triage (`triage`), Aufnahme-Gate (`preflight`), Freshness-Vertrag und durchgängige Cloud-Grenze | angenommen (2026-12-02, E1–E8) | 2026-12-02 |
 | [ADR-020](ADR-020-universal-onboarding-and-upgrade.md) | Universal onboarding, Second-Brain transition & upgrade architecture (`inspect`, single-source Skill playbooks, unified bootstrap prompt) | accepted (2026-12-02, E1–E5) | 2026-12-02 |
+| [ADR-021](ADR-021-verify-external-source-refs-and-quote-tolerance.md) | Verify treats external source names as hints, not violations — and quote-character tolerance | accepted (2026-12-04, E1–E2) | 2026-12-04 |
+| [ADR-022](ADR-022-catalog-coverage-direction.md) | Catalog `kind=coverage` asserts index inclusion — documentation aligned to the code | accepted (2026-12-04, E3) | 2026-12-04 |
+| [ADR-023](ADR-023-authority-boden-und-scope-gruppe.md) | Authority floor stays a floor — documented scale; scope group-match not pursued | accepted (2026-12-05, E1) | 2026-12-05 |
+| [ADR-024](ADR-024-passagen-auswahl-messung-vor-regel.md) | `passages[0]` selection — measurement first (Belegquote/Deckungsgrad/Stabilität), then a rule | accepted (2026-12-05, E2) | 2026-12-05 |
+| [ADR-025](ADR-025-onboarding-pfad-traegt-vault-lehren.md) | The onboarding path carries the vault lessons (entry block, playbook, prompt, drift guard) | accepted (2026-12-05) | 2026-12-05 |

@@ -869,6 +869,29 @@ class TestGraphBackend(unittest.TestCase):
             sys.modules.pop("graphify", None)
             sys.modules.pop("graphify.detect", None)
 
+    def test_graph_ignore_kommentare_wie_index(self):
+        """B-091/ADR-011: Graphifys eigener `.graphifyignore`-Leser verwirft nur ganze Kommentarzeilen.
+        `copilot/  # Notiz` bliebe dort ein Muster, das nie trifft — der Graph extrahierte, was der Index
+        ausschließt. detect_docs schickt die geladenen Muster durch dieselbe Regel wie load_ignore."""
+        geladen = []
+        roh = [(self.root, "copilot/  # Copilot-Arbeitsordner"), (self.root, "notizen/#laufend.md"),
+               (self.root, "archiv/\t# Tab vor dem Kommentar")]
+
+        def detect(r):
+            geladen.append(sys.modules["graphify.detect"]._load_graphifyignore(r))
+            return detection()
+
+        with stubs(self.root, detection(), {}, extra={"graphify.detect": {"_load_graphifyignore": lambda r: list(roh),
+                                                                           "detect": detect}}):
+            G.detect_docs(streng=False)
+            G.detect_docs(streng=True)   # zweiter Aufruf wickelt nicht doppelt ein
+            self.assertTrue(sys.modules["graphify.detect"]._load_graphifyignore._wikitila_kommentare)
+        self.assertEqual([pat for _, pat in geladen[0]], ["copilot/", "notizen/#laufend.md", "archiv/"])
+        self.assertEqual(geladen[0], geladen[1])
+        # Andere Graphify-Version ohne die interne Funktion: kein Fehler, detect läuft unverändert.
+        with stubs(self.root, detection(), {}):
+            self.assertEqual(G.detect_docs(), detection())
+
     def test_office_fencing_und_entitaets_konsolidierung(self):
         """ADR-013 + AO-3 + AO-4: Office-Dateien laufen durch read_doc/cmd_run im einheitlichen Scope,
         Prompt-Injection </document> wird entschärft, und consolidate_entities fasst nur Mehrwort-Entitäten
