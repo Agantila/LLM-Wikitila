@@ -52,6 +52,7 @@ Tools: `wikitila.py` (inspect/init/build/search/coverage/status/manifest/check/l
 - **Document IDs from shortened paths collide:** ID = shortened path + hash.
 - **Failed documents (≈0.5%) need a second pass:** `run` exits 1 when documents failed and prints the first cause (`FERTIG n ok, m fehlgeschlagen, … — erste Ursache: …`); rerun it — the cache makes runs resumable and takes only files without cache. For stubborn ones: larger `WIKITILA_NUM_PREDICT` (1600) and `WIKITILA_NUM_CTX` (8192), 1 worker.
 - **`graphify query` is not a file finder** (MRR 0.07): it returns subgraphs as context. For "where does it say that" use `wikitila.py search`; for connections use `graphify path`/`explain`.
+- **The graph is no fallback inside `search`:** it only expands the top text hits (links, shared entities, `graph_weight`); with no text hit it adds nothing. Fallback ladder on `nicht_belegt`: rephrase with corpus words (`unmatched_terms`, `coverage`) → `rg -i` → `graphify explain`/`path` for candidate files → abstain. A graph result is never evidence; the passage in the opened file is.
 - **File recall is not answer quality:** measure passages, authority, and abstention separately (`validate_catalog.py`).
 - **`score` is RRF, not confidence.**
 - **"Nothing found" ≠ "nothing exists":** status `nicht_belegt`, never "does not exist".

@@ -3484,14 +3484,14 @@ class TestInspectAndOnboarding(unittest.TestCase):
         passages[0] als Beleg, Navigationsseiten bei Listenfragen, Register-Hebung ohne Texttreffer,
         Verweisform für Zitate und die passages[0]-Messgrößen im Katalogreport."""
         pflicht = {
-            "skills/llm-wikitila/SKILL.md": ("passages[0]", "top1_passage", "navigation", "without `context: true`"),
+            "skills/llm-wikitila/SKILL.md": ("passages[0]", "top1_passage", "navigation", "without `context: true`", "never evidence"),
             "skills/llm-wikitila/references/onboarding-and-upgrade.md": ("passages[0]", "top1_passage", "aliases"),
             "skills/llm-wikitila/references/vault-entry-block.md": ("passages[0]", "[[wikilink]]", "navigation",
-                                                                     "first passage without context: true"),
+                                                                     "first passage without context: true", "never counts as evidence"),
             "docs/agentic-setup.en.md": ("passages[0]", "[[wikilink]]", "navigation", "top1_passage",
-                                         "first passage without context: true"),
+                                         "first passage without context: true", "never counts as evidence"),
             "docs/agentic-setup.de.md": ("passages[0]", "[[wikilink]]", "Navigationsseite", "top1_passage",
-                                         "erste Passage ohne context: true"),
+                                         "erste Passage ohne context: true", "nie der Beleg"),
         }
         for rel, tokens in pflicht.items():
             text = (HERE / rel).read_text(encoding="utf-8")

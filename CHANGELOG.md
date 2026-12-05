@@ -4,6 +4,9 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [Unreleased]
 
+### Documentation
+- **Fallback ladder on `nicht_belegt` (ADR-025 addendum, B-114).** Inside `search` the graph only expands the top text hits (links and shared entities); with no text hit it contributes nothing, so it is no fallback — and the instructions named no next step. The vault entry block, `docs/agentic-setup.{en,de}.md`, `docs/operations.{en,de}.md` and `SKILL.md` now give one order: rephrase with corpus words (`unmatched_terms`, `coverage`) → `rg -i` → `graphify explain`/`path` for candidate files → abstain; a graph result is never evidence. A tool-side graph hint is tracked as B-115.
+
 ## [0.7.2] — 2026-12-05
 
 Fix release from two reference-vault handovers and a pre-publish review (ADR-021 to ADR-025, B-089 to B-099, B-112; PR #16). No `INDEX_FORMAT` bump, no processing-option change — an existing index stays valid. **Migration note:** vaults whose `.graphifyignore` carries inline comments (` # …`) shrink to the intended scope on the next `build` (visible as `removed`).

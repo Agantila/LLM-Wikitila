@@ -75,6 +75,7 @@ Antwortfelder: `results` (Datei, `heading`, `passages` = Originalpassagen, `scor
 - **`passages[0]` ist der Beleg (ADR-003):** Steht die Antwort nicht in der ersten Passage, erst die weiteren Passagen derselben Datei lesen und dann abstimmen — die richtige Datei mit der Antwort in einem anderen Abschnitt ist der häufige Fall. Chunks mit `context: true` sind Nachbar-Kontext (`passage_widen`), keine Treffer — mit `passage_widen` stehen sie in Dokumentreihenfolge vorn, der Beleg ist dann die erste Passage *ohne* `context: true`.
 - **Listenfragen:** Bei „Welche X gibt es?“ ist eine Navigations- oder Indexseite auf Rang 1 korrekt — ihre Links sind der Beleg, die Antwort steht in den verlinkten Seiten. `term_coverage` ist für Navigationsseiten strukturell nicht erreichbar und kein Ranking-Fehler.
 - **Register-Hebung ohne Texttreffer (ADR-023):** Eine kanonische Datei kann allein über das Register gehoben sein (`why` enthält `kanonisch (Thema im Register)`, `trace.authority` nennt den auslösenden Alias) — vor dem Zitieren prüfen, ob sie die Frage wirklich beantwortet.
+- **Rückfall-Reihenfolge bei `nicht_belegt`:** (1) mit Wörtern aus dem Korpus umformulieren — `unmatched_terms` nennt die fehlenden, `coverage "Frage"` prüft billig; (2) `rg -i "Begriff"` für exakte Zeichenketten, auch in Dateitypen außerhalb des Index; (3) `graphify explain`/`graphify path` für verwandte Dateien. In `search` erweitert der Graph nur vorhandene Text-Treffer (Links und gemeinsame Entitäten der Top-Treffer); findet der Text nichts, trägt der Graph nichts bei — er ist deshalb ein eigener Schritt und liefert nur **Kandidaten**: Beleg ist die Passage in der geöffneten Datei. `graphify query` ist keine Dateisuche (R@10 0,25). (4) Sonst abstimmen.
 - **`score` ist ein RRF-Rangwert** — niemals als Confidence oder Prozentzahl ausgeben.
 - **Kein Zurückschreiben** automatisch erzeugter Antworten als neues Wissen, ohne menschliche Prüfung.
 
@@ -150,6 +151,10 @@ LLM-Wikitila — Such-, Schreib-, Prüf- und Datenschutzvertrag in diesem Ordner
   Beleg; term_coverage ist für Navigationsseiten bedeutungslos.
   Eine kanonische Datei kann ohne Texttreffer vom Register gehoben sein (why: „kanonisch (Thema im Register)“):
   prüfen, ob sie die Frage wirklich beantwortet.
+  Rückfall bei nicht_belegt, in dieser Reihenfolge: mit Wörtern aus dem Korpus umformulieren (unmatched_terms
+  nennt die fehlenden; wikitila.py --root . coverage "Frage" prüft billig), dann rg -i "Begriff" für exakte
+  Zeichenketten, dann graphify explain "X" / graphify path "A" "B" für verwandte Dateien — der Graph liefert
+  nur Kandidaten, Beleg ist die Passage in der geöffneten Datei; sonst abstimmen. Der Graph ist nie der Beleg.
 - Schreib- & Aufnahme-Gate: Jede neue Markdown-Datei beginnt mit Frontmatter (`title` und `description`
   in Anführungszeichen als flache Zeilen; empfohlen `status`, `type`, `tags`). Vor der Übernahme neuer
   oder geänderter Notizen ausführen:

@@ -41,7 +41,7 @@ If drift remains after your own `build`, another session is writing right now: r
 
 1. `python3 wikitila.py --root <folder> search "<question>" -k 5 --json` returns file, heading, passages, and reason.
 2. Open only the named files — the original passage is the quote.
-3. Connections: `graphify path "A" "B"` and `graphify explain "X"` on `graphify-out/graph.json` (only if the graph was built).
+3. Connections: `graphify path "A" "B"` and `graphify explain "X"` on `graphify-out/graph.json` (only if the graph was built). Inside `search` the graph only expands existing text hits — it is no fallback. On `nicht_belegt`: rephrase (`unmatched_terms`, `coverage`) → `rg -i` → `graphify explain`/`path` for candidate files → abstain; a graph result is never the evidence, the passage in the opened file is.
 4. Read the flags: `überholt durch …` → read the newer file; `kanonisch` → authoritative source; `veraltet`/`Gültigkeit nicht bestätigt` → factual validity open.
 5. Read `Antwortstatus`: `nicht_belegt` → no reliable answer; `widersprüchlich` → multiple values with resolution; `belegt_gueltigkeit_unbestaetigt` → evidence present, validity open. The notes `Begriffe ohne Treffer …`, `Begriffe nicht im Top-1-Ergebnis …`, and `Begriffe ohne ko-lokalen Beleg …` (`term_coverage`/`uncovered`) show where the agent must abstain itself. Before the actual search, `wikitila.py coverage "question"` checks coverage cheaply.
 6. Read `warnings`: the warning `N Datei(en)/Ordner beim letzten Build nicht lesbar — letzter Indexstand` means part of the index is of unknown freshness (see [Unreadable files](#unreadable-files)).
