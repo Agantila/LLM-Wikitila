@@ -76,8 +76,9 @@ python3 <path>/validate_catalog.py --root . --catalog golden_catalog.jsonl [opti
 - `passage_widen` (opt-in) prepends neighbour chunks as context (`context: true`): the
   “evidence anywhere in the passages” share rises, while `passages[0]` — *the* evidence per
   ADR-003 — can become a context chunk. Evaluate both numbers, not only the aggregate. The evidence
-  is then the first passage without `context: true` (the hit's `heading`/`snippet` belong to it);
-  the ADR-024 metrics measure that passage, so they are comparable with and without widening.
+  is the passage the hit's `heading`/`snippet` belong to — with widening up to three hit chunks appear
+  in document order, so not necessarily the first without `context: true`; the ADR-024 metrics measure
+  that passage, so they are comparable with and without widening.
 - `term_coverage` is meaningless for navigation pages (links, no content): `cov = 0` on a
   list question is a metric property, not a ranking error. A navigation Top-1 is the right
   answer to “which pages exist for X?” — its links are the evidence.

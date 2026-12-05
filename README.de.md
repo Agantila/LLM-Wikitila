@@ -45,7 +45,7 @@ python3 wikitila.py --root /pfad/zum/projekt-ordner lint --all          # Frontm
 
 Jede Antwort trägt `answer_status` (`belegt` · `widersprüchlich` · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt`), Flags wie `kanonisch` / `überholt durch` / `veraltet`, die Originalpassagen (`passages`) sowie eine Coverage-Note (`term_coverage`/`uncovered`) und einen `trace`.
 
-Der Beleg ist die Passage des Treffers (`passages[0]`; mit `passage_widen` die erste Passage ohne `context: true`). Der optionale Graph verstärkt nur vorhandene Text-Treffer — er ist kein Rückfall und nie Beleg: Bei `nicht_belegt` formulieren Agenten mit Wörtern aus dem Korpus um, versuchen `rg` und nutzen `graphify explain`/`path` nur für Kandidaten-Dateien ([agentische Einrichtung](docs/agentic-setup.de.md)).
+Der Beleg ist die Passage, zu der `heading` und `snippet` des Treffers gehören (bei der Vorgabe `passages[0]`; mit `passage_widen` kann sie weiter hinten stehen, nie als `context: true`-Chunk). Der optionale Graph verstärkt nur vorhandene Text-Treffer — er ist kein Rückfall und nie Beleg: Bei `nicht_belegt` formulieren Agenten mit Wörtern aus dem Korpus um, versuchen `rg` und nutzen `graphify explain`/`path` nur für Kandidaten-Dateien ([agentische Einrichtung](docs/agentic-setup.de.md)).
 
 ## Installation
 

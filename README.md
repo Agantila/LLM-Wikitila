@@ -45,7 +45,7 @@ python3 wikitila.py --root /path/to/project-folder lint --all         # frontmat
 
 Every answer carries `answer_status` (`belegt` · `widersprüchlich` · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt`), flags such as `kanonisch` / `überholt durch` / `veraltet`, the original passages (`passages`), plus a coverage grade (`term_coverage`/`uncovered`) and a `trace`.
 
-The evidence is the hit's passage (`passages[0]`; with `passage_widen` the first passage without `context: true`). The optional graph only boosts existing text hits — it is no fallback and never evidence: on `nicht_belegt` agents rephrase with corpus words, try `rg`, and use `graphify explain`/`path` for candidate files only ([agentic setup](docs/agentic-setup.en.md)).
+The evidence is the passage the hit's `heading` and `snippet` belong to (`passages[0]` by default; with `passage_widen` it can sit further down, never as a `context: true` chunk). The optional graph only boosts existing text hits — it is no fallback and never evidence: on `nicht_belegt` agents rephrase with corpus words, try `rg`, and use `graphify explain`/`path` for candidate files only ([agentic setup](docs/agentic-setup.en.md)).
 
 ## Installation
 
