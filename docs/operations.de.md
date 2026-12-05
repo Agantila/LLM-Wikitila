@@ -46,6 +46,7 @@ Bleibt nach dem eigenen `build` Drift, schreibt gerade eine andere Sitzung: `che
 5. `Antwortstatus` lesen: `nicht_belegt` → keine belastbare Antwort; `widersprüchlich` → mehrere Werte mit Auflösung; `belegt_gueltigkeit_unbestaetigt` → Beleg da, Gültigkeit offen. Die Hinweise `Begriffe ohne Treffer …`, `Begriffe nicht im Top-1-Ergebnis …` und `Begriffe ohne ko-lokalen Beleg …` (`term_coverage`/`uncovered`) zeigen, wo der Agent selbst abstimmen muss. Vor der eigentlichen Suche kann `wikitila.py coverage "Frage"` die Abdeckung billig prüfen.
 6. `warnings` lesen: Die Warnung `N Datei(en)/Ordner beim letzten Build nicht lesbar — letzter Indexstand` heißt, dass ein Teil des Index von unbekannter Frische ist (siehe [Unlesbare Dateien](#unlesbare-dateien)).
 7. Im Zweifel `doctor` laufen lassen: Er sagt in einem Lauf, ob Index, Register, Graph und Scope in Ordnung sind, und nennt zu jedem Befund den nächsten Schritt.
+8. Listenfragen („Welche X gibt es?“, „Wie viele Y?“) liefern als Top-1 oft eine Navigations- oder Index-Seite — das ist korrekt: Ihre Links sind der Beleg, die Antwort steht in den verlinkten Seiten. Eine Navigationsseite enthält keine Inhalte; `term_coverage` ist für sie strukturell nicht erreichbar und kein Ranking-Fehler.
 
 ## Konflikt- und Freshness-Auflösung
 

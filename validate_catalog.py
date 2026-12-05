@@ -372,6 +372,12 @@ def bericht(erg: dict, a) -> None:
     print(f"Falsch-positive (keine Abstention): {ne['falsch_positiv']}/{ne['gesamt']} ({ne['falsch_positiv']/t:.0%})")
     print(f"Abstention-Signal vorhanden (unmatched_terms/top1_missing_terms): {ne['signal']}/{ne['gesamt']}")
     print(f"Coverage-Note < 1,0 (term_coverage/uncovered): {ne['coverage_unter_1']}/{ne['gesamt']}")
+    if ne["ohne_signal"]:
+        print("  Ohne Abstention-Signal bei voller Term-Deckung — die Stichwörter stehen im Korpus:")
+        for q in ne["ohne_signal"]:
+            print(f"    - {q[:70]}")
+        print("  Hinweis: Erst den Korpus auf die Stichwörter prüfen (Selbstverschleppung durch Test-Doku?),")
+        print("           erst dann Schwellen ändern — Korpus prüfen, dann Schwellen.")
     if ne["beispiele"]:
         print("  Beispiele (Frage -> gelieferter Treffer):")
         for b in ne["beispiele"]:

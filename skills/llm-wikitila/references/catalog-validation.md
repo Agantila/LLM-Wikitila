@@ -72,6 +72,14 @@ python3 <path>/validate_catalog.py --root . --catalog golden_catalog.jsonl [opti
 - `passage_widen` (opt-in) prepends neighbour chunks as context (`context: true`): the
   “evidence anywhere in the passages” share rises, while `passages[0]` — *the* evidence per
   ADR-003 — can become a context chunk. Evaluate both numbers, not only the aggregate.
+- `term_coverage` is meaningless for navigation pages (links, no content): `cov = 0` on a
+  list question is a metric property, not a ranking error. A navigation Top-1 is the right
+  answer to “which pages exist for X?” — its links are the evidence.
+- Negative-test keywords written into an indexed note become part of the corpus and break
+  lexical abstention for those cases. Catalog files (`*.jsonl`) are outside the default
+  scope already; keep test notes outside the scope or excluded via `.graphifyignore`.
+  `validate_catalog.py` flags the contamination shape (“no abstention signal”, full term
+  coverage) — check the corpus for the keyword first, thresholds second.
 
 ## Reference values (historical, owner vault, 50 cases)
 

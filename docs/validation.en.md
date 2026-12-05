@@ -110,6 +110,7 @@ Fixed measurement values of a private vault (recall, MRR, latency, passage share
 - **The sweep grid starts at 0.34 coverage.** A cell without false abstentions may lie below — run a finer custom sweep before loosening thresholds.
 - **False abstentions are usually missing terms, not a threshold question.** In a real vault they disappeared after the missing compounds were added at the canonical place — without a threshold change.
 - **`passage_widen` displaces the evidence from `passages[0]`.** Context chunks are prepended to the hit (`context: true`): "evidence anywhere" rises, while `passages[0]` — the evidence per ADR-003 — can become a context chunk. Read both numbers separately.
+- **`term_coverage` is meaningless for navigation pages.** An index/navigation page holds links, not content — `cov = 0` on a list question is a property of the metric, not a ranking error. The navigation Top-1 is the right answer to "which pages exist for X?"; its links are the evidence. Do not judge catalog cases that expect a list by `cov`.
 - **Reference values from a private vault cannot be re-measured from the repo.** The tool chain itself can be checked with the demo corpus (also runs in CI):
 
 ```bash
@@ -125,4 +126,4 @@ The example catalog contains every kind of question and one negative case that s
 - A self-authored catalog is biased by question selection and known content; it grows with new insights.
 - Near-topic negatives ("safe zones for Pinterest") cannot be rejected lexically without semantics — their keywords often exist in the corpus themselves, and models measured worse. The signals `unmatched_terms`/`top1_missing_terms` give the agent the discriminator; the agent makes the abstention.
 - File recall is **not** proof of answer quality — passage and status are measured separately.
-- If you write negative-test keywords ("Pinterest", "Snapchat" …) into an indexed measurement doc, they are "present" in the corpus from then on, and lexical abstention can no longer detect them as missing.
+- If you write negative-test keywords ("Pinterest", "Snapchat" …) into an indexed measurement doc, they are "present" in the corpus from then on, and lexical abstention can no longer detect them as missing. The test-case stock belongs outside the search scope or in an excluded folder: catalog files (`*.jsonl`) are already outside the default scope, and your own test notes are excluded via the ignore list (`.graphifyignore`, see [operations](operations.en.md)). **Rule of thumb:** if a negative case returns `belegt`, first check the corpus for the keyword (`validate_catalog.py` reports such cases under "no abstention signal" with full term coverage) and only then touch thresholds — check corpus → then thresholds.

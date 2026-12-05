@@ -31,6 +31,8 @@ rrf_k = 60
 confirmed_boost = 0.0175   # authority_confirmed: true im Register hebt die kanonische Datei bei Themen-Treffer auf
                             # RRF-Spitzenniveau; unconfirmed (Vorschlag) bleibt beim einordnenden Bodenwert 0.015.
                             # Der Wert ist nicht am Katalog kalibriert: am eigenen Katalog messen und dann festlegen.
+                            # Skala: RRF-Beitrag von Rang 1 ist 1/(rrf_k+1) = 1/61 ≈ 0,0164 — die Hebung ist ein
+                            # Boden; Werte deutlich über der Spitze verdrängen Dateien mit höherem Text-Score.
 stem_prefix = true         # "Anzeigen" findet "Anzeige": Wortstamm-Präfix bei Wörtern ab 7 Zeichen
 superseded_factor = 0.8    # Dateien mit superseded_by im Frontmatter rutschen nach hinten
 chunks_per_file = 1        # wie viele Chunk-Treffer je Datei in den Score eingehen; 1 gemessen am besten (3: MRR −0,08)

@@ -46,6 +46,7 @@ If drift remains after your own `build`, another session is writing right now: r
 5. Read `Antwortstatus`: `nicht_belegt` → no reliable answer; `widersprüchlich` → multiple values with resolution; `belegt_gueltigkeit_unbestaetigt` → evidence present, validity open. The notes `Begriffe ohne Treffer …`, `Begriffe nicht im Top-1-Ergebnis …`, and `Begriffe ohne ko-lokalen Beleg …` (`term_coverage`/`uncovered`) show where the agent must abstain itself. Before the actual search, `wikitila.py coverage "question"` checks coverage cheaply.
 6. Read `warnings`: the warning `N Datei(en)/Ordner beim letzten Build nicht lesbar — letzter Indexstand` means part of the index is of unknown freshness (see [Unreadable files](#unreadable-files)).
 7. In doubt, run `doctor`: in one pass it says whether index, register, graph and scope are in order, and names the next step for every finding.
+8. List questions ("which X exist?", "how many Y?") often top a navigation or index page — that is correct: its links are the evidence; the answer lives in the linked pages. A navigation page holds links, not content; `term_coverage` is structurally unreachable for it and not a ranking error.
 
 ## Conflict and freshness resolution
 

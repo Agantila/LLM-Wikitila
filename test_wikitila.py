@@ -1973,6 +1973,29 @@ class TestMessung050(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("coverage-Datei(en) nicht im Index", r.stdout)
 
+    def test_ohne_signal_meldet_selbstverschleppung(self):
+        """B-096 (Übergabe 2026-12-04, Befund 5): Steht das Negativ-Stichwort in einer indexierten
+        Notiz, ist die lexikalische Abstention unmöglich — der Report nennt solche Fälle („ohne
+        Signal, volle Term-Deckung") und weist auf Korpus-prüfen-vor-Schwellen hin; das Gate
+        scheitert wie bisher am bestehenden Kriterium."""
+        root = neues_verzeichnis(self)
+        make(root, {"doku/log.md": "---\ntitle: Log\ndescription: \"Log.\"\n---\n# Log\n\n"
+                                   "Notizen über die Testlage. Quetzalcoatl Zylinderlager steht hier als Stichwort.\n",
+                    "doku/inhalt.md": "---\ntitle: Inhalt\ndescription: \"Inhalt.\"\n---\n# Inhalt\n\n"
+                                      "Ein gewöhnlicher Abschnitt mit anderen Worten für den Index.\n"})
+        self.assertEqual(cli("--root", str(root), "build").returncode, 0)
+        vc = [sys.executable, str(HERE / "validate_catalog.py"), "--root", str(root), "--gate", "--catalog"]
+        kat = self.katalog_datei([{"q": "Quetzalcoatl Zylinderlager", "kind": "negativ",
+                                   "expect": [], "answer": "nicht_belegt"}])
+        r = subprocess.run(vc + [kat], capture_output=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)   # ohne_signal verletzt das Gate wie bisher
+        self.assertIn("Ohne Abstention-Signal bei voller Term-Deckung", r.stdout)
+        self.assertIn("Quetzalcoatl Zylinderlager", r.stdout)
+        self.assertIn("Selbstverschleppung", r.stdout)
+        # Kontrolle: der Demo-Katalog hat keinen solchen Fall — der Hinweis erscheint nicht.
+        r = self.messen("--gate")
+        self.assertNotIn("Ohne Abstention-Signal bei voller Term-Deckung", r.stdout)
+
     def test_ziele_gehoeren_zum_vault(self):
         """Bisher scheiterte das Gate an jedem verfehlten Fall und war auf einem großen Vault unbrauchbar.
         Mit --min-r10 gehört die Unterschranke zum Vault; ohne Angabe gilt weiter: jeder Fall muss treffen."""
