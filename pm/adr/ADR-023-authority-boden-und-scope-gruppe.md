@@ -1,6 +1,6 @@
 # ADR-023: Authority floor stays a floor — documented scale; scope group-match only after measurement
 
-**Status:** proposed (awaiting owner decision E1, plan `pm/plans/2026-12-05-restliche-luecken.md`) · **Date:** 2026-12-05 · **Reference:** B-094, B-095, B-098, B-010, ADR-014
+**Status:** accepted (2026-12-05, E1 — owner decision: keep the floor, no variant measurement) · **Date:** 2026-12-05 · **Reference:** B-094, B-095, B-098, B-010, ADR-014
 
 ## Context
 
@@ -18,11 +18,11 @@ Forces against a quick fix, all measured by the handoff itself:
 - **Bootstrap over 12 random 70 % subsets:** no boost value is provably better; the apparent optimum plateau (0.028–0.035) fails at the holdout.
 - **Register utility starts exactly at the default:** 4/6 topic questions correct at 0.0, 6/6 from 0.0175 up; without the register it stays 4/6 at every value.
 
-## Decision (draft — E1 pending)
+## Decision (accepted — E1, 2026-12-05)
 
-1. **The floor mechanism stays binding.** No code change in this session: every measured alternative is worse or unproven, and the displacement incidents trace to configurations far above the RRF top (0.05 ≈ 3× 1/61), not to the default.
+1. **The floor mechanism stays binding.** No code change: every measured alternative is worse or unproven, and the displacement incidents trace to configurations far above the RRF top (0.05 ≈ 3× 1/61), not to the default.
 2. **The scale is documented** (implemented as AP 1 of the plan): `1/(rrf_k + Rang + 1)` per list, default 0.0175 ≈ the rank-1 contribution at `rrf_k = 60`, unconfirmed floor 0.015; values above the RRF top routinely displace documents whose text score sits between.
-3. **Scope group-match is evaluated before any semantic change:** treat the non-stopword tokens of `scope` like an `aliases` entry — a hit requires **all** scope words in the question (the `alias_gruppen` machinery exists). This fixes the context-free trigger in the repro, but it shrinks register recall and must be measured on the owner catalog against the current rule (B-010's 6/6 utility relies on the word match). The change, if adopted, lands as `[authority] alias_scope_match = "gruppe"` (or similar), default `"wort"` — ADR-014 stays the binding semantics until then.
+3. **The scope word match (ADR-014 rule 2) stays binding.** The group-match variant (all non-stopword `scope` tokens must hit — the `alias_gruppen` machinery exists) is documented here as an option but is **not pursued and not measured** (owner decision E1). If a vault wants it later, it needs its own ADR with an owner-catalog measurement, because B-010's 6/6 register utility relies on the word match.
 
 ## Alternatives
 
@@ -33,6 +33,6 @@ Forces against a quick fix, all measured by the handoff itself:
 
 ## Folgen
 
-- Ranking and answer status do not change with this ADR as proposed; docs gain the scale and the displacement warning.
-- The group-match variant, if measured better on the owner catalog, changes ADR-014 rule 2 for `scope` (word set → word group) and needs a migration note: vaults with single-word-scope reliance must move those words to `aliases`.
-- Binding now: the scale documentation (docs + `config.example.toml`), the floor mechanism as-is, and the measurement plan (owner catalog, split into calibration/holdout per AGENTS.md §6).
+- Ranking and answer status do not change with this ADR; docs gain the scale and the displacement warning.
+- The group-match variant remains an unmeasured, documented option; adopting it later changes ADR-014 rule 2 for `scope` (word set → word group) and needs a migration note: vaults with single-word-scope reliance must move those words to `aliases`.
+- Binding now: the scale documentation (docs + `config.example.toml`), the floor mechanism as-is, and ADR-014's scope word match unchanged.

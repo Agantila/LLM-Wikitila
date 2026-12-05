@@ -9,7 +9,11 @@ alone is not enough as proof of trust.
 
 1. **File recall** — is the expected file among the top-k?
 2. **Passage presence** — does the top-1 result (full passages) carry the answer-bearing
-   evidence (field `passage` = list of exact substrings)?
+   evidence (field `passage` = list of exact substrings)? For `passages[0]` (ADR-003) three
+   metrics come with ADR-024: `top1_passage` (keyword in the full first passage, not only
+   the snippet), `top1_deckung` (mean share of question terms in `passages[0]`) and `knapp`
+   (cases whose two best BM25 chunks of the top-1 file differ by < 5 % — a rule could switch
+   `passages[0]` without a real relevance difference).
 3. **Coverage** — are the expected files actually indexed (guard against silent scope loss)?
 4. **Negatives** — does the search give an abstention signal when knowledge is missing?
 5. **Answer status** — does the search return the status expected in the field `answer`?

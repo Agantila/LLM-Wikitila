@@ -31,7 +31,7 @@ python3 validate_catalog.py --root . --catalog golden_catalog.jsonl [--gate]
 Ebenen:
 
 1. **Datei-Recall** — steht eine erwartete Datei unter den Top-k? (R@1/R@3/R@5/R@10, MRR, Latenz)
-2. **Passagen-Präsenz** — trägt das Top-1-Ergebnis (volle Passagen) den antworttragenden Beleg?
+2. **Passagen-Präsenz** — trägt das Top-1-Ergebnis (volle Passagen) den antworttragenden Beleg? Für `passages[0]` — den Beleg, auf den sich ein Agent verlässt (ADR-003) — kommen seit ADR-024 drei Messgrößen dazu: **Belegquote** (`top1_passage`: ein `passage`-Stichwort steht in der **vollen ersten Passage**, nicht nur im 260-Zeichen-Snippet), **Deckungsgrad** (`top1_deckung`: mittlerer Anteil der Frage-Begriffe in `passages[0]`, dazu `deckung_unter_1`) und **Stabilität** (`knapp`: Fälle, in denen die beiden besten BM25-Abschnitte der Top-1-Datei weniger als 5 % auseinanderliegen — eine andere Auswahlregel könnte `passages[0]` ohne echten Relevanzunterschied umstellen). Sie sind die Grundlage, um eine Auswahlregel für `passages[0]` am eigenen Katalog zu entscheiden; die Umsortierung nach Term-Deckung bleibt verworfen.
 3. **Coverage & Negativ** — stehen erwartete Dateien im Index (Schutz vor stillem Scope-Verlust)? Wird bei fehlendem Wissen abgewiesen (Abstention-Signal)?
 4. **Antwortstatus** — liefert die Suche den im Feld `answer` erwarteten Status?
 

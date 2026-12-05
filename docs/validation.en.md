@@ -31,7 +31,7 @@ python3 validate_catalog.py --root . --catalog golden_catalog.jsonl [--gate]
 Levels:
 
 1. **File recall** — is an expected file among the top-k? (R@1/R@3/R@5/R@10, MRR, latency)
-2. **Passage presence** — does the top-1 result (full passages) carry the answer-bearing evidence?
+2. **Passage presence** — does the top-1 result (full passages) carry the answer-bearing evidence? For `passages[0]` — the evidence an agent relies on (ADR-003) — three metrics were added with ADR-024: **Belegquote** (`top1_passage`: a `passage` keyword occurs in the **full first passage**, not only in the 260-character snippet), **Deckungsgrad** (`top1_deckung`: mean share of the question's terms in `passages[0]`, plus `deckung_unter_1`) and **Stabilität** (`knapp`: cases where the two best BM25 chunks of the top-1 file differ by less than 5 % — a different selection rule could switch `passages[0]` without any real relevance difference). They are the basis for deciding a `passages[0]` selection rule on your own catalog; reordering by term coverage stays rejected.
 3. **Coverage & negatives** — are the expected files indexed (guard against silent scope loss)? Does the search abstain when knowledge is missing (abstention signal)?
 4. **Answer status** — does the search return the status expected in the `answer` field?
 

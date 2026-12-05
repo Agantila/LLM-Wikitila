@@ -231,11 +231,38 @@ def teilen(gold: list[dict], holdout: float, seed: int) -> tuple[list[dict], lis
 
 
 # ---------- Messung ----------
+KNAPP_SCHWELLE = 0.05   # relativer BM25-Abstand, unter dem zwei Abschnitte derselben Datei als gleichwertig gelten
+
+
+def knapper_abstand(c, cfg, q: str, path: str) -> bool:
+    """Stabilität (ADR-024): Liegen die beiden besten Abschnitte der Top-1-Datei nach BM25 so nah
+    beieinander, dass eine andere Auswahlregel `passages[0]` ohne echten Relevanzunterschied
+    umstellen würde? Gemessen wird der relative Abstand der BM25-Werte; fehlt ein zweiter
+    Abschnitt oder der Abstand ist groß genug, ist der Fall stabil."""
+    try:
+        stem = bool((cfg.get("rank") or {}).get("stem_prefix", True))
+        fenster = W.bm25_fenster(c, q, stem)
+        if len(fenster) < 2:
+            return False
+        cids = [cid for cid, _ in fenster]
+        pfade = dict(c.execute("select cid, path from chunks where cid in ({})".format(",".join("?" * len(cids))), cids))
+        eigene = [score for cid, score in fenster if pfade.get(cid) == path]
+        if len(eigene) < 2:
+            return False
+        best, zweit = abs(eigene[0]), abs(eigene[1])
+        return best > 0 and (best - zweit) / best < KNAPP_SCHWELLE
+    except Exception:
+        return False
+
+
 def messen(c, cfg, gold: list[dict], a) -> dict:
     """Misst den Katalog und liefert alle Werte in einem Objekt (Grundlage für Text- und JSON-Bericht)."""
     indexed = {p for (p,) in c.execute("select path from files")}
     ranks, lat, verfehlt, passagen_fehlend, erklaerungen, signale = [], [], [], [], [], []
     p_total = p_top1 = p_voll = p_topk = 0
+    p_passage0 = deckung_unter_1 = 0
+    deckungen: list[float] = []
+    knapp: list[dict] = []
     cov_total = cov_da = 0
     cov_fehlend = []
     n_total = n_fp = n_signal = n_cov = 0
@@ -281,6 +308,18 @@ def messen(c, cfg, gold: list[dict], a) -> dict:
                     p_topk += 1
                 else:
                     passagen_fehlend.append({"q": g["q"], "passage": g["passage"], "top1": res[0]["path"] if res else "-"})
+                # ADR-024 (E2): die drei Messgrößen, mit denen eine Auswahlregel für passages[0] erst
+                # belastbar entschieden werden kann.
+                erste = (res[0].get("passages") or [{}])[0] if res else {}
+                erster_text = (erste.get("heading", "") + " " + erste.get("body", "")).lower()
+                p_passage0 += any(kw.lower() in erster_text for kw in g["passage"])   # Belegquote
+                qt = W.tokens(g["q"])
+                if qt:
+                    deckung = sum(1 for t in qt if t in erster_text) / len(qt)       # Deckungsgrad
+                    deckungen.append(deckung)
+                    deckung_unter_1 += deckung < 1.0
+                if res and knapper_abstand(c, cfg, g["q"], res[0]["path"]):           # Stabilität
+                    knapp.append({"q": g["q"], "top1": res[0]["path"]})
         elif g["kind"] == "coverage":
             cov_total += 1
             for p in g["expect"]:
@@ -307,8 +346,9 @@ def messen(c, cfg, gold: list[dict], a) -> dict:
         "index": {"dateien": len(indexed)},
         "recall": {"n": n, **rec, "mrr": mrr, "p50_ms": round(W.pct(lat, 0.50) * 1000), "p95_ms": round(W.pct(lat, 0.95) * 1000),
                    "verfehlt": verfehlt},
-        "passagen": {"gesamt": p_total, "top1_snippet": p_top1, "top1_voll": p_voll, "topk_snippet": p_topk,
-                     "fehlend": passagen_fehlend},
+        "passagen": {"gesamt": p_total, "top1_snippet": p_top1, "top1_passage": p_passage0, "top1_voll": p_voll,
+                     "topk_snippet": p_topk, "top1_deckung": round(sum(deckungen) / len(deckungen), 3) if deckungen else None,
+                     "deckung_unter_1": deckung_unter_1, "knapp": knapp, "fehlend": passagen_fehlend},
         "coverage": {"gesamt": cov_total, "indexiert": cov_da, "fehlend": cov_fehlend},
         "negativ": {"gesamt": n_total, "falsch_positiv": n_fp, "signal": n_signal, "coverage_unter_1": n_cov,
                     "beispiele": n_beispiele, "ohne_signal": n_ohne},
@@ -357,6 +397,18 @@ def bericht(erg: dict, a) -> None:
     print(f"Top-1-Snippet (260 Zeichen): {pa['top1_snippet']}/{pa['gesamt']} ({pa['top1_snippet']/t:.0%})  |  "
           f"Top-1-Datei, volle Passagen: {pa['top1_voll']}/{pa['gesamt']} ({pa['top1_voll']/t:.0%})  |  "
           f"irgendein Top-{a.k}-Snippet: {pa['topk_snippet']}/{pa['gesamt']} ({pa['topk_snippet']/t:.0%})")
+    if pa["gesamt"]:
+        deck = pa["top1_deckung"]
+        deck_txt = f"{deck:.2f}" if deck is not None else "-"
+        print(f"ADR-024-Messgrößen für passages[0]:  Belegquote (volle erste Passage): {pa['top1_passage']}/{pa['gesamt']} "
+              f"({pa['top1_passage']/t:.0%})  |  Deckungsgrad (Frage-Begriffe in passages[0]): {deck_txt} "
+              f"(Fälle unter 1,0: {pa['deckung_unter_1']})  |  Stabilität: {pa['gesamt'] - len(pa['knapp'])}/{pa['gesamt']} "
+              f"ohne knappen Abstand")
+        if pa["knapp"]:
+            print(f"  knapper BM25-Abstand (< {KNAPP_SCHWELLE:.0%}) zwischen den beiden besten Abschnitten der Top-1-Datei —")
+            print("  eine andere Auswahlregel könnte passages[0] ohne echten Relevanzunterschied umstellen:")
+            for v in pa["knapp"]:
+                print(f"    - {v['q'][:70]}  (top1={v['top1']})")
     if pa["fehlend"]:
         print(f"  Beleg fehlt in allen Top-{a.k}-Snippets:")
         for v in pa["fehlend"]:

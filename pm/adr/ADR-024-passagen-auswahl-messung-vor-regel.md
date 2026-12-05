@@ -1,6 +1,6 @@
 # ADR-024: `passages[0]` selection — measurement first, then a rule
 
-**Status:** proposed (awaiting owner decision E2, plan `pm/plans/2026-12-05-restliche-luecken.md`) · **Date:** 2026-12-05 · **Reference:** B-099, B-015, ADR-003, memory `passage-reorder-term-coverage-rejected`
+**Status:** accepted (2026-12-05, E2 — measurement first; metrics implemented in `validate_catalog.py`) · **Date:** 2026-12-05 · **Reference:** B-099, B-015, ADR-003, memory `passage-reorder-term-coverage-rejected`
 
 ## Context
 
@@ -10,9 +10,13 @@ Current selection (`wikitila.py:1384-1436`): per ranked file, value chunks of th
 
 Forces: any selection rule needs a signal available to the tool at runtime; rules that switch between equal chunks deliver seemingly better numbers but unreliable evidence (Stabilität). And every rule competes with the existing opt-in (`passage_widen`) that already covers part of the gap.
 
-## Decision (draft — E2 pending)
+## Decision (accepted — E2, 2026-12-05)
 
-1. **Measurement first, then a rule.** Before any code change, capture on the owner catalog: **Belegquote** (share of positive cases with the full answer in `passages[0]`), **Deckungsgrad** (share of query terms in `passages[0]`), **Stabilität** (share of cases without tie-break flapping between equivalent chunks). `validate_catalog.py` already measures passage presence (`top1_snippet`/`top1_voll`/`topk_snippet`); the three new metrics extend that level.
+1. **Measurement first, then a rule.** `validate_catalog.py` now reports the three metrics for every positive/authority case with a `passage` assertion (JSON key `passagen`, text report section 2):
+   - **Belegquote** — `top1_passage`: the `passage` keyword occurs in the **full first passage** (`passages[0]` heading + body), not only in the 260-character snippet (`top1_snippet`).
+   - **Deckungsgrad** — `top1_deckung` (mean share of the question's tokens present in `passages[0]`) plus `deckung_unter_1` (cases below 1.0).
+   - **Stabilität** — `knapp`: cases where the two best BM25 chunks of the top-1 file differ by less than 5 % (`KNAPP_SCHWELLE`) — a different selection rule could switch `passages[0]` without any real relevance difference. The report lists them.
+   The owner measures on the own catalog (calibration/holdout split per AGENTS.md §6); the rule is chosen afterwards.
 2. **Candidate rules to compare after measurement:** (a) heading-match preference — prefer chunks whose heading carries query terms (a signal already in the index, no re-chunking); (b) a chunking change (smaller or section-aligned chunks — touches what `build` produces → mandatory `INDEX_FORMAT` bump per ADR-006); (c) keep selection and raise `passage_widen` visibility (docs/agent prompt recommend the opt-in for answer-critical vaults).
 3. **No reordering by term coverage —** that variant is measured and rejected (handoff + repo memory).
 
@@ -24,6 +28,6 @@ Forces: any selection rule needs a signal available to the tool at runtime; rule
 
 ## Folgen
 
-- Nothing changes in the search path with this ADR as proposed; the measurement lands first, the rule after.
+- The search path is unchanged; what changed is the measurement: three new fields inside `passagen` (JSON top-level keys and gate criteria untouched — `TestJsonContract`/`TestMessung050` hold the key sets).
 - If (b) wins later: `INDEX_FORMAT` bump + full rebuild signal (ADR-006/ADR-015) and a migration note.
-- Binding now: the no-reordering constraint and the three-metric requirement; the rule itself becomes binding with the follow-up decision after the owner measurement.
+- Binding now: the three-metric requirement, the no-reordering constraint, and the rule candidates as the decision space for the follow-up decision after the owner measurement.

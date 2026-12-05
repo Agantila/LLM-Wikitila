@@ -9,9 +9,15 @@
 - Wrote plan `pm/plans/2026-12-05-restliche-luecken.md` and two ADR drafts: ADR-023 (floor stays + scale + scope group-match only after measurement), ADR-024 (`passages[0]` selection: measurement first). BACKLOG B-094–B-099, INDEX, memory `boost-floor-displaces-above-rrf-top`, CHANGELOG `[Unreleased]`.
 - Gates: 232 tests OK (skipped=1), all six gates green via `tools/gates.sh` after the final change.
 
+## Owner decisions and the ADR-024 metrics (2026-12-05, later the same day)
+
+- **E1 → ADR-023 accepted:** keep the floor mechanism; scale documented; ADR-014's scope word match stays binding; the `scope` group-match variant is documented but neither measured nor implemented (option for a later ADR with an owner-catalog measurement). B-094 and B-095 closed.
+- **E2 → ADR-024 accepted:** measurement first. Implemented in `validate_catalog.py` for every positiv/authority case with a `passage` assertion: `passagen.top1_passage` (Belegquote — keyword in the full first passage), `top1_deckung` + `deckung_unter_1` (Deckungsgrad — share of question tokens in `passages[0]`), `knapp` (Stabilität — the two best BM25 chunks of the top-1 file closer than `KNAPP_SCHWELLE = 0.05`); the text report prints the three metrics and lists the near-tie cases. JSON top-level keys and gate criteria unchanged; new test `test_adr024_messgroessen_fuer_passages0` (demo catalog fields + synthetic near-tie corpus); docs `validation.{de,en}.md` and the skill reference updated.
+- Gates after the metrics: 233 tests OK (skipped=1), all six gates green.
+
 ## Open / next session needs to know
 
-- **E1 (ADR-023):** owner decision — keep the floor (scale now documented), pursue the relative boost, or measure the scope group-match variant (`alias_gruppen` machinery exists) on the owner catalog. B-010's register utility 6/6 relies on the current word match, so the scope change must not land unmeasured.
-- **E2 (ADR-024):** owner decision — measurement first (Belegquote, Deckungsgrad, Stabilität on the owner catalog), then the rule (heading-match signal vs. chunking change with `INDEX_FORMAT` bump vs. recommending `passage_widen`). Term-coverage reordering stays rejected (memory `passage-reorder-term-coverage-rejected`).
+- **B-099:** the owner measures Belegquote/Deckungsgrad/Stabilität on the own catalog (calibration/holdout split), then the `passages[0]` selection rule is chosen: heading-match signal, chunking change (needs `INDEX_FORMAT` bump), or recommending `passage_widen`. Term-coverage reordering stays rejected (memory `passage-reorder-term-coverage-rejected`).
+- **E1 closed:** no open work on the boost or the scope match; ADR-023 records the option for a later decision.
 - No ranking code changed in this session; `__version__` unchanged (`0.7.1`), release `0.7.2` is an owner step; the owner updates the vault handoff notes after the next release.
-- Process note: an edit temporarily swallowed the existing `test_ziele_gehoeren_zum_vault` into the new test method (suite still reported 231); detected via the unchanged count, repaired, suite now 232 with both tests separate.
+- Process note: an edit temporarily swallowed the existing `test_ziele_gehoeren_zum_vault` into the new test method (suite still reported 231); detected via the unchanged count, repaired, suite now 233 with all tests separate.

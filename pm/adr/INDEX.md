@@ -24,5 +24,5 @@
 | [ADR-020](ADR-020-universal-onboarding-and-upgrade.md) | Universal onboarding, Second-Brain transition & upgrade architecture (`inspect`, single-source Skill playbooks, unified bootstrap prompt) | accepted (2026-12-02, E1–E5) | 2026-12-02 |
 | [ADR-021](ADR-021-verify-external-source-refs-and-quote-tolerance.md) | Verify treats external source names as hints, not violations — and quote-character tolerance | accepted (2026-12-04, E1–E2) | 2026-12-04 |
 | [ADR-022](ADR-022-catalog-coverage-direction.md) | Catalog `kind=coverage` asserts index inclusion — documentation aligned to the code | accepted (2026-12-04, E3) | 2026-12-04 |
-| [ADR-023](ADR-023-authority-boden-und-scope-gruppe.md) | Authority floor stays a floor — documented scale; scope group-match only after measurement | proposed (E1; Plan 2026-12-05) | 2026-12-05 |
-| [ADR-024](ADR-024-passagen-auswahl-messung-vor-regel.md) | `passages[0]` selection — measurement first, then a rule | proposed (E2; Plan 2026-12-05) | 2026-12-05 |
+| [ADR-023](ADR-023-authority-boden-und-scope-gruppe.md) | Authority floor stays a floor — documented scale; scope group-match not pursued | accepted (2026-12-05, E1) | 2026-12-05 |
+| [ADR-024](ADR-024-passagen-auswahl-messung-vor-regel.md) | `passages[0]` selection — measurement first (Belegquote/Deckungsgrad/Stabilität), then a rule | accepted (2026-12-05, E2) | 2026-12-05 |

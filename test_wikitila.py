@@ -1996,6 +1996,35 @@ class TestMessung050(unittest.TestCase):
         r = self.messen("--gate")
         self.assertNotIn("Ohne Abstention-Signal bei voller Term-Deckung", r.stdout)
 
+    def test_adr024_messgroessen_fuer_passages0(self):
+        """ADR-024 (E2): Belegquote (volle erste Passage), Deckungsgrad (Frage-Begriffe in passages[0])
+        und Stabilität (knapper BM25-Abstand der beiden besten Abschnitte der Top-1-Datei)."""
+        j = json.loads(self.messen("--json").stdout)
+        pa = j["passagen"]
+        self.assertEqual(pa["gesamt"], 4)
+        self.assertGreaterEqual(pa["top1_passage"], pa["top1_snippet"])   # volle erste Passage enthält das Snippet
+        self.assertTrue(0.0 <= pa["top1_deckung"] <= 1.0)
+        self.assertLessEqual(pa["deckung_unter_1"], pa["gesamt"])
+        self.assertIsInstance(pa["knapp"], list)
+        self.assertIn("ADR-024-Messgrößen", self.messen().stdout)
+        # Zwei nahezu identische Abschnitte derselben Datei: die Auswahl könnte passages[0] ohne
+        # echten Relevanzunterschied umstellen — der Fall muss als knapp gemeldet werden.
+        root = neues_verzeichnis(self)
+        abschnitt = ("Quetzalcoatl Zylinderlager wird hier ausführlich beschrieben, gelagert und "
+                     "mit einem zweiten Satz versehen, damit der Abschnitt lang genug bleibt.")
+        make(root, {"doku/knapp.md": "# Knapp\n\n## Abschnitt A\n\n" + abschnitt + "\n\n## Abschnitt B\n\n"
+                                      + abschnitt + "\n"})
+        self.assertEqual(cli("--root", str(root), "build").returncode, 0)
+        vc = [sys.executable, str(HERE / "validate_catalog.py"), "--root", str(root), "--catalog"]
+        kat = self.katalog_datei([{"q": "Quetzalcoatl Zylinderlager", "kind": "positiv",
+                                   "expect": ["doku/knapp.md"], "passage": ["Zylinderlager"]}])
+        r = subprocess.run(vc + [kat], capture_output=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("knapper BM25-Abstand", r.stdout)
+        j = json.loads(subprocess.run(vc + [kat, "--json"], capture_output=True, encoding="utf-8").stdout)
+        self.assertEqual(len(j["passagen"]["knapp"]), 1)
+        self.assertEqual(j["passagen"]["knapp"][0]["top1"], "doku/knapp.md")
+
     def test_ziele_gehoeren_zum_vault(self):
         """Bisher scheiterte das Gate an jedem verfehlten Fall und war auf einem großen Vault unbrauchbar.
         Mit --min-r10 gehört die Unterschranke zum Vault; ohne Angabe gilt weiter: jeder Fall muss treffen."""
