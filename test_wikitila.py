@@ -2030,9 +2030,17 @@ class TestMessung050(unittest.TestCase):
         self.assertEqual(VC.frage_deckung(["zylinderlager"], "Zylinderlagern", True), 1.0)
         self.assertEqual(VC.frage_deckung(["zylinderlager"], "Zylinderlagern", False), 0.0)
         self.assertEqual(VC.frage_deckung(["müller"], "Herr Mu\u0308ller", True), 1.0)
-        # Beleg-Passage = erste ohne context: true (mit passage_widen stehen Nachbarn davor), sonst passages[0].
-        treffer = {"passages": [{"heading": "N", "body": "Nachbar", "context": True}, {"heading": "T", "body": "Treffer"}]}
-        self.assertEqual(VC.beleg_passage(treffer)["body"], "Treffer")
+        # Beleg-Passage = die Passage, zu der heading/snippet des Treffers gehören. Mit passage_widen stehen
+        # Nachbarn (context) und bis zu drei Treffer-Abschnitte in Dokumentreihenfolge: die Treffer-Passage
+        # kann ein späterer Treffer-Abschnitt sein, nicht nur die erste Passage ohne context.
+        treffer = {"heading": "Preis", "snippet": "Der Preis beträgt",
+                   "passages": [{"heading": "N", "body": "Nachbar", "context": True},
+                                {"heading": "Einleitung", "body": "Neben-Treffer zum Preis"},
+                                {"heading": "M", "body": "Mitte", "context": True},
+                                {"heading": "Preis", "body": "Der Preis beträgt 499 Euro."}]}
+        self.assertEqual(VC.beleg_passage(treffer)["body"], "Der Preis beträgt 499 Euro.")
+        ohne_kopf = {"passages": [{"heading": "N", "body": "Nachbar", "context": True}, {"heading": "T", "body": "Treffer"}]}
+        self.assertEqual(VC.beleg_passage(ohne_kopf)["body"], "Treffer")   # Rückfall: erste ohne context
         self.assertEqual(VC.beleg_passage({"passages": [{"heading": "A", "body": "a"}]})["body"], "a")
         self.assertEqual(VC.beleg_passage({"passages": []}), {})
 
@@ -3484,14 +3492,14 @@ class TestInspectAndOnboarding(unittest.TestCase):
         passages[0] als Beleg, Navigationsseiten bei Listenfragen, Register-Hebung ohne Texttreffer,
         Verweisform für Zitate und die passages[0]-Messgrößen im Katalogreport."""
         pflicht = {
-            "skills/llm-wikitila/SKILL.md": ("passages[0]", "top1_passage", "navigation", "without `context: true`", "never evidence"),
+            "skills/llm-wikitila/SKILL.md": ("passages[0]", "top1_passage", "navigation", "`heading`/`snippet` belong to", "never evidence"),
             "skills/llm-wikitila/references/onboarding-and-upgrade.md": ("passages[0]", "top1_passage", "aliases"),
             "skills/llm-wikitila/references/vault-entry-block.md": ("passages[0]", "[[wikilink]]", "navigation",
-                                                                     "first passage without context: true", "never counts as evidence"),
+                                                                     "heading and snippet belong to", "never counts as evidence"),
             "docs/agentic-setup.en.md": ("passages[0]", "[[wikilink]]", "navigation", "top1_passage",
-                                         "first passage without context: true", "never counts as evidence"),
+                                         "heading and snippet belong to", "never counts as evidence"),
             "docs/agentic-setup.de.md": ("passages[0]", "[[wikilink]]", "Navigationsseite", "top1_passage",
-                                         "erste Passage ohne context: true", "nie der Beleg"),
+                                         "zu der heading und snippet des Treffers gehören", "nie der Beleg"),
         }
         for rel, tokens in pflicht.items():
             text = (HERE / rel).read_text(encoding="utf-8")

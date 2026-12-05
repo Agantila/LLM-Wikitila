@@ -256,11 +256,19 @@ def knapper_abstand(c, cfg, q: str, path: str) -> bool:
 
 
 def beleg_passage(treffer: dict) -> dict:
-    """Die Beleg-Passage eines Treffers (ADR-003/ADR-024): die erste Passage ohne `context: true`.
-    Bei der Vorgabe (`passage_widen = 0`) ist das `passages[0]`; mit `passage_widen` stehen Nachbar-Chunks
-    in Dokumentreihenfolge davor und gehören nicht zur Auswahl, die die Messgrößen bewerten."""
+    """Die Beleg-Passage eines Treffers (ADR-003/ADR-024): die Passage, zu der `heading` und `snippet` des
+    Treffers gehören (der Snippet ist ein Präfix ihres Textes). Bei der Vorgabe (`passage_widen = 0`) ist das
+    `passages[0]`. Mit `passage_widen` stehen bis zu drei Treffer-Abschnitte und ihre Nachbarn in
+    Dokumentreihenfolge; die Treffer-Passage kann dann weiter hinten stehen und ist nie `context: true`
+    (B-099-Messung 2026-12-05: die „erste Passage ohne context“ traf in 4 von 27 Fällen einen Neben-Treffer)."""
     passagen = treffer.get("passages") or []
-    return next((p for p in passagen if not p.get("context")), passagen[0] if passagen else {})
+    if not passagen:
+        return {}
+    kopf, snip = treffer.get("heading"), (treffer.get("snippet") or "").strip()
+    for p in passagen:
+        if not p.get("context") and p.get("heading") == kopf and (p.get("body") or "").startswith(snip):
+            return p
+    return next((p for p in passagen if not p.get("context")), passagen[0])
 
 
 def frage_deckung(qt: list[str], text: str, stem: bool) -> float:

@@ -4,6 +4,12 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [Unreleased]
 
+### Fixed
+- **Evidence passage under `passage_widen` (B-099 finding).** With widening, up to three hit chunks and their neighbors appear in document order, so the rule "first passage without `context: true`" (catalog metrics, vault entry block, docs since 0.7.2) could pick a secondary hit — 4 of 27 cases on the owner catalog. `validate_catalog.beleg_passage` now returns the passage the hit's `heading` and `snippet` belong to, and the entry block, `docs/agentic-setup.{en,de}.md`, `docs/validation.{en,de}.md`, `README.{md,de.md}`, `SKILL.md` and the skill reference state that rule. Belegquote is now invariant under widening (9/27 with and without on the owner catalog). Test covers a primary hit behind a secondary one.
+
+### Measurement
+- **B-099 closed: no new `passages[0]` selection rule (ADR-024 addendum).** Owner catalog, calibration/holdout: heading preference rejected, tie-break without effect — in every near-tie case the evidence lies outside the file's best BM25 chunks (a lexical gap). `passage_widen = 1` is the recommended opt-in for answer-critical vaults; larger chunks (`max_chunk_chars`) raise the Belegquote but cost ranking and stay a per-vault trade-off.
+
 ## [0.7.3] — 2026-12-05
 
 Documentation release: fallback ladder on `nicht_belegt` (ADR-025 addendum, B-114; PR #18) and README/docs/diagram synced (PR #19). No code or behavior change, no `INDEX_FORMAT` bump — existing indexes stay valid. Vaults should refresh the entry block from `skills/llm-wikitila/references/vault-entry-block.md` (owner approval).
