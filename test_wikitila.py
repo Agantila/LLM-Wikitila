@@ -3468,6 +3468,24 @@ class TestInspectAndOnboarding(unittest.TestCase):
                 self.assertIn("inspect", p.read_text(encoding="utf-8"))
 
 
+    def test_onboarding_und_entry_block_lehren(self):
+        """ADR-025: Die Lehren aus den Vault-Übergaben stehen in allen fünf Dateien des Onboarding-Pfads —
+        passages[0] als Beleg, Navigationsseiten bei Listenfragen, Register-Hebung ohne Texttreffer,
+        Verweisform für Zitate und die passages[0]-Messgrößen im Katalogreport."""
+        pflicht = {
+            "skills/llm-wikitila/SKILL.md": ("passages[0]", "top1_passage", "navigation"),
+            "skills/llm-wikitila/references/onboarding-and-upgrade.md": ("passages[0]", "top1_passage", "aliases"),
+            "skills/llm-wikitila/references/vault-entry-block.md": ("passages[0]", "[[wikilink]]", "navigation"),
+            "docs/agentic-setup.en.md": ("passages[0]", "[[wikilink]]", "navigation", "top1_passage"),
+            "docs/agentic-setup.de.md": ("passages[0]", "[[wikilink]]", "Navigationsseite", "top1_passage"),
+        }
+        for rel, tokens in pflicht.items():
+            text = (HERE / rel).read_text(encoding="utf-8")
+            for tok in tokens:
+                with self.subTest(datei=rel, token=tok):
+                    self.assertIn(tok, text)
+
+
 class TestWindowsJunction(unittest.TestCase):
     """ADR-004 (Nachtrag): Windows-Verbindungspunkte (`mklink /J`) sind keine Symlinks, os.walk folgt ihnen
     trotz followlinks=False, und jeder Nutzer darf sie ohne Admin-Recht anlegen. Alle Walks überspringen sie wie

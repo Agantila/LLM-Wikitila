@@ -28,8 +28,10 @@ Arbeite exakt in dieser Reihenfolge und schreibe, überschreibe oder lösche NIC
    `verify --all` und `triage`. Optionaler Wissensgraph nur mit ausdrücklicher Owner-Freigabe (zuerst
    `--dry-run`; Cloud-Backends nur mit explizitem `--allow-cloud`).
 4. ABNAHME & BERICHT: Mit geteiltem JSONL-Fragenkatalog prüfen (`validate_catalog.py --split`,
-   Kalibrierung vs. Holdout; nie Negativ-Teststichwörter in indexierte Doku schreiben; nie feste Bestands-
-   oder Graph-Zahlen in `AGENTS.md`/`CLAUDE.md` schreiben). Abschlussbericht mit Beleg je Zeile liefern.
+   Kalibrierung vs. Holdout; die Report-Hinweise lesen — `ohne_signal` heißt, dass die Negativ-Stichwörter
+   im Korpus stehen — und die drei `passages[0]`-Messgrößen; nie Negativ-Teststichwörter in indexierte
+   Doku schreiben; nie feste Bestands- oder Graph-Zahlen in `AGENTS.md`/`CLAUDE.md` schreiben).
+   Abschlussbericht mit Beleg je Zeile liefern.
 ```
 
 > **Migration von `.sbs/` oder Upgrade von `0.5.x`/`0.6.x`?** Der Universal-Bootstrap-Prompt oben ersetzt die getrennten Setup- und Upgrade-Prompts (ADR-020). Alle detaillierten Checklisten je Modus liegen an einer einzigen Stelle: [skills/llm-wikitila/references/onboarding-and-upgrade.md](../skills/llm-wikitila/references/onboarding-and-upgrade.md).
@@ -70,6 +72,9 @@ Antwortfelder: `results` (Datei, `heading`, `passages` = Originalpassagen, `scor
 - **Vier Antwortstatus:** `belegt` · `widersprüchlich` (beide Werte mit Quellen und Auflösung nennen) · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt` („Im Repository nicht belastbar belegt“ — niemals „existiert nicht“).
 - **Abstention:** `nicht_belegt` bei leerem Ergebnis — und bei leerer Frage gar nicht erst fragen (Exit 2, ein Bedienfehler ist kein Antwortstatus). Die Suche verbindet Begriffe mit ODER und findet fast immer etwas: `belegt` heißt „ein Treffer passt zu einem Begriff“, nicht „die Frage ist beantwortet“. Bei `unmatched_terms` (Begriff unbekannt im gesamten Index), `top1_missing_terms` (Begriff fehlt im Top-1-Ergebnis, z. B. „pinterest“) und niedriger `term_coverage` selbst abstimmen: die Passage belegt dann nicht die Frage. Ist im Vault die Antwort-Tor-Regel eingeschaltet (`[rank] abstain_min_len`), sagt `trace.gate`, welcher unbekannte Begriff zu `nicht_belegt` führte.
 - **Flags:** `überholt durch …` → Nachfolger lesen; `kanonisch` → maßgebliche Quelle; `veraltet`/`Gültigkeit nicht bestätigt` → Gültigkeit offen lassen.
+- **`passages[0]` ist der Beleg (ADR-003):** Steht die Antwort nicht in der ersten Passage, erst die weiteren Passagen derselben Datei lesen und dann abstimmen — die richtige Datei mit der Antwort in einem anderen Abschnitt ist der häufige Fall. Chunks mit `context: true` sind Nachbar-Kontext (`passage_widen`), keine Treffer.
+- **Listenfragen:** Bei „Welche X gibt es?“ ist eine Navigations- oder Indexseite auf Rang 1 korrekt — ihre Links sind der Beleg, die Antwort steht in den verlinkten Seiten. `term_coverage` ist für Navigationsseiten strukturell nicht erreichbar und kein Ranking-Fehler.
+- **Register-Hebung ohne Texttreffer (ADR-023):** Eine kanonische Datei kann allein über das Register gehoben sein (`why` enthält `kanonisch (Thema im Register)`, `trace.authority` nennt den auslösenden Alias) — vor dem Zitieren prüfen, ob sie die Frage wirklich beantwortet.
 - **`score` ist ein RRF-Rangwert** — niemals als Confidence oder Prozentzahl ausgeben.
 - **Kein Zurückschreiben** automatisch erzeugter Antworten als neues Wissen, ohne menschliche Prüfung.
 
@@ -79,10 +84,14 @@ Antwortfelder: `results` (Datei, `heading`, `passages` = Originalpassagen, `scor
 - **Nur der menschliche Owner** setzt `authority_confirmed: true`, `verified_at`, `authority`, `supersedes`.
 - Ablösung zusätzlich im Frontmatter der Dateien (`supersedes`/`superseded_by`) nachziehen.
 - Monatlich `stale_after`-Termine prüfen.
+- **Hygiene (ADR-014/ADR-023):** `id` und `scope` sind Wortmengen — jedes einzelne Fragewort hebt die kanonische Datei, mit oder ohne Texttreffer. `scope` kurz und präzise halten und gewollte Auslösewörter in `aliases` eintragen (ein Eintrag dort trifft nur, wenn alle seine Wörter in der Frage stehen). Die Hebung ist ein Boden auf der RRF-Skala (`1/(rrf_k + Rang + 1)`; Rang 1 ≈ 0,0164 bei `rrf_k = 60`) — `confirmed_boost` nicht weit über die Spitze heben, ohne vorher mit `--explain` zu prüfen, welche Top-1-Dateien dadurch verdrängt werden.
 
 ## 5. Validierung
 
 - Fragenkatalog (JSONL, Schema: `docs/validation.de.md`) anlegen, mit `--split` in Kalibrierung und Holdout teilen und mit `python3 validate_catalog.py --root . --catalog <kalibrierung> --explain` messen (Datei-Recall, Passagen-Präsenz, Coverage/Negativ, Antwortstatus; verfehlte Fälle nach Klasse).
+- Für `passages[0]` liefert der Report drei Messgrößen (ADR-024): **Belegquote** (`passagen.top1_passage`), **Deckungsgrad** (`top1_deckung`, `deckung_unter_1`) und **Stabilität** (`knapp` — Fälle mit knappem BM25-Abstand, die eine andere Regel umstellen könnte). Zusammen mit der Passagen-Präsenz lesen; sie sind die Grundlage für jede spätere Entscheidung über eine Auswahlregel.
+- `kind=coverage` verlangt Index-Aufnahme (ADR-022): Die erwartete Datei muss im Index sein; gewollte Ausschlüsse prüft `manifest`.
+- Liefert ein Negativfall `belegt`, zuerst den Korpus prüfen: Der Report nennt Fälle ohne Abstention-Signal bei voller Term-Deckung (`ohne_signal`) — das ist die Selbstverschleppungs-Signatur. Erst dann Schwellen ändern.
 - Ziele gehören zum Vault: Die erste Messung ist die Baseline, `--gate --min-r10 X --min-mrr Y` prüft sie. Schwellen für das Antwort-Tor mit `--sweep-gate` nur am Kalibrierungsteil wählen und am Holdout bestätigen.
 - Feste Messwerte gehören nicht in Doku oder Instruktionen: Sie altern bei jedem Lauf. Der aktuelle Stand der Werkzeugkette steht in der CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)), der des Owner-Katalogs in `pm/STATUS.md`; die Lehren aus den Messungen in `docs/validation.de.md`. MRR blieb in der Owner-Messung unter dem selbst gesetzten Ziel (Backlog B-010).
 - Datei-Recall ist **kein** Nachweis für Antwortqualität.
@@ -110,7 +119,9 @@ python3 wikitila_graph.py run --backend openai --url https://api.anbieter.de/v1 
 
 - Kein Vector Store für Korpora bis einige zehntausend Abschnitte (Embedding messbar unnötig).
 - Decision-Modelle sind **keine** Ranker/Antwort-Tore (gemessen schlechter) — höchstens Pflege-Lint-Kandidaten.
-- Negativ-Teststichwörter („Pinterest“, „Snapchat“ …) nie in indexierte Doku schreiben — danach sind sie im Korpus „vorhanden“ und die lexikalische Abstention erkennt sie nicht mehr.
+- Negativ-Teststichwörter („Pinterest“, „Snapchat“ …) nie in indexierte Doku schreiben — danach sind sie im Korpus „vorhanden“ und die lexikalische Abstention erkennt sie nicht mehr. Test-Notizen und Kataloge gehören außerhalb des Suchbereichs (Katalog-Dateien `*.jsonl` liegen in der Vorgabe außerhalb des Scopes; den Rest schließt `.graphifyignore` aus).
+- Lokale Quellen als `[[wikilink]]` oder `[text](path)` zitieren. Ein nacktes `Quelle: <Name>` ist eine externe Referenz (Hinweis `unattributed_quote`); ein pfadförmiges Token, das sich nicht auflöst, bleibt ein Verstoß (ADR-021).
+- `.graphifyignore` versteht Kommentare: ganze Zeilen mit `#` am Anfang und Inline-Kommentare nach ` #` (ein `#` ohne vorheriges Leerzeichen bleibt Teil des Musters).
 - Der Index enthält Volltext → `.wikitila/` bleibt in `.gitignore`. `graphify-out/` (Graph-Cache, Rohantworten mit Dokumenttext) ebenso — `init` trägt beide ein, Bestandsordner einmal `init` laufen lassen.
 - Bestands- und Messzahlen (Dateien, Knoten, Kanten, Katalogwerte) nicht in `AGENTS.md`/`CLAUDE.md` des Ziel-Ordners oder in Sitzungsnotizen als fester Wert festhalten: Sie altern bei jedem Lauf. Instruktionen verweisen auf den Live-Abruf (`status`, `graphify-out/GRAPH_REPORT.md`).
 - Eine geänderte Index-Option (`max_chunk_chars`, `min_chunk_chars`, `max_extracted_chars`, `frontmatter_fields`) wirkt erst mit dem nächsten `build`, der dann vollständig neu baut; `check`, `status` und `doctor` melden den Wechsel bis dahin (`options_changed`, `INDEX_OPTIONEN`).
@@ -132,10 +143,18 @@ LLM-Wikitila — Such-, Schreib-, Prüf- und Datenschutzvertrag in diesem Ordner
   belegt nicht blind vertrauen: unmatched_terms, top1_missing_terms und term_coverage lesen;
   fehlt ein Begriff oder passt die Passage nicht zur Frage, selbst Abstention erklären.
   score ist ein RRF-Rangwert, keine Confidence.
+  passages[0] ist der Beleg (ADR-003): steht die Antwort nicht darin, erst die weiteren Passagen
+  derselben Datei lesen, dann abstimmen; Chunks mit context: true sind Nachbar-Kontext (passage_widen).
+  Listenfragen („Welche X gibt es?“): Ein Navigations-/Index-Top-1 ist korrekt — seine Links sind der
+  Beleg; term_coverage ist für Navigationsseiten bedeutungslos.
+  Eine kanonische Datei kann ohne Texttreffer vom Register gehoben sein (why: „kanonisch (Thema im Register)“):
+  prüfen, ob sie die Frage wirklich beantwortet.
 - Schreib- & Aufnahme-Gate: Jede neue Markdown-Datei beginnt mit Frontmatter (`title` und `description`
   in Anführungszeichen als flache Zeilen; empfohlen `status`, `type`, `tags`). Vor der Übernahme neuer
   oder geänderter Notizen ausführen:
   wikitila.py --root . preflight <datei>   (prüft lint + verify für Links/Zitate/Zahlen + FTS5-/Register-Konflikte).
+  Lokale Quellen als [[wikilink]] oder [text](path) zitieren; ein nacktes `Quelle: <Name>` gilt als
+  externe Referenz (Hinweis), außer es sieht wie ein Pfad aus.
 - Pflege & Entscheidungsliste: Regelmäßig wikitila.py --root . verify --all und
   wikitila.py --root . triage ausführen (abgelaufene stale_after, unbestätigte Register-Vorschläge, Konflikte,
   unlesbare Quellen). Nur der menschliche Owner setzt authority_confirmed: true.

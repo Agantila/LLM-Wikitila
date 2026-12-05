@@ -26,3 +26,4 @@
 | [ADR-022](ADR-022-catalog-coverage-direction.md) | Catalog `kind=coverage` asserts index inclusion — documentation aligned to the code | accepted (2026-12-04, E3) | 2026-12-04 |
 | [ADR-023](ADR-023-authority-boden-und-scope-gruppe.md) | Authority floor stays a floor — documented scale; scope group-match not pursued | accepted (2026-12-05, E1) | 2026-12-05 |
 | [ADR-024](ADR-024-passagen-auswahl-messung-vor-regel.md) | `passages[0]` selection — measurement first (Belegquote/Deckungsgrad/Stabilität), then a rule | accepted (2026-12-05, E2) | 2026-12-05 |
+| [ADR-025](ADR-025-onboarding-pfad-traegt-vault-lehren.md) | The onboarding path carries the vault lessons (entry block, playbook, prompt, drift guard) | accepted (2026-12-05) | 2026-12-05 |

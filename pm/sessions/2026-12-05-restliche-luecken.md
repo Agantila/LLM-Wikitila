@@ -15,6 +15,13 @@
 - **E2 → ADR-024 accepted:** measurement first. Implemented in `validate_catalog.py` for every positiv/authority case with a `passage` assertion: `passagen.top1_passage` (Belegquote — keyword in the full first passage), `top1_deckung` + `deckung_unter_1` (Deckungsgrad — share of question tokens in `passages[0]`), `knapp` (Stabilität — the two best BM25 chunks of the top-1 file closer than `KNAPP_SCHWELLE = 0.05`); the text report prints the three metrics and lists the near-tie cases. JSON top-level keys and gate criteria unchanged; new test `test_adr024_messgroessen_fuer_passages0` (demo catalog fields + synthetic near-tie corpus); docs `validation.{de,en}.md` and the skill reference updated.
 - Gates after the metrics: 233 tests OK (skipped=1), all six gates green.
 
+## Onboarding path carries the lessons (2026-12-05, same day, on request)
+
+- Owner asked whether the agentic docs/prompts can be adapted to the handoff lessons. Plan `pm/plans/2026-12-05-agentic-docs-lehren.md`, ADR-025 accepted, B-112 done.
+- Entry block (canonical `references/vault-entry-block.md` + `docs/agentic-setup.{en,de}.md` §8): four new lines — `passages[0]` as evidence (read on before abstaining; `context: true` = neighbor context), navigation Top-1 on list questions is correct, register lift without text hit, quote local sources as `[[wikilink]]`/`[text](path)`. Tag stays `v0.7.0+` (all lines hold for a 0.7.x tool).
+- `docs/agentic-setup.{en,de}.md`: §3 (three new bullets), §4 (register hygiene + boost scale), §5 (three metrics, coverage semantics, contamination rule), §7 (reference form, ignore comments), prompt step 4 (one clause). Playbook: Phase 1 A.1/A.4, Phase 3 bullets. `SKILL.md`: steps 1/5 and four lessons.
+- New drift guardian `test_onboarding_und_entry_block_lehren` (per-file token map). Gates green (234 tests).
+
 ## Open / next session needs to know
 
 - **B-099:** the owner measures Belegquote/Deckungsgrad/Stabilität on the own catalog (calibration/holdout split), then the `passages[0]` selection rule is chosen: heading-match signal, chunking change (needs `INDEX_FORMAT` bump), or recommending `passage_widen`. Term-coverage reordering stays rejected (memory `passage-reorder-term-coverage-rejected`).
