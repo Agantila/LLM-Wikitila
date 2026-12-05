@@ -4,6 +4,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [Unreleased]
 
+## [0.7.2] — 2026-12-05
+
+Fix release from two reference-vault handovers and a pre-publish review (ADR-021 to ADR-025, B-089 to B-099, B-112; PR #16). No `INDEX_FORMAT` bump, no processing-option change — an existing index stays valid. **Migration note:** vaults whose `.graphifyignore` carries inline comments (` # …`) shrink to the intended scope on the next `build` (visible as `removed`).
+
 ### Fixed
 - **Windows junctions no longer leak content from outside `--root` (ADR-004 addendum).** `os.walk` follows Windows junctions (`mklink /J`, creatable without admin rights) even with `followlinks=False`, so files from outside the folder could enter the index, and a junction pointing to a parent folder made the walk loop. `build`, `manifest`, `doctor`, `inspect` and the link lookup of `verify` now skip junctions like directory symlinks (`ist_junction()`; OneDrive placeholders stay in scope). Tests: `TestWindowsJunction` (stub on every OS, real junctions on Windows CI).
 - **`verify` no longer flags external source names as missing local files (ADR-021, B-089/B-090).** A bare `Quelle:`/`Source:` token that resolves to nothing (a database or manufacturer name like `DailyMed`, or a mid-sentence `Quelle:`) is now treated as an external reference and reported as the hint `unattributed_quote` instead of the violation `quote_not_found` (which also made `preflight` reject legitimate notes). Local checking power is preserved: `[[wikilink]]`/`[text](path)` references are checked as before, a bare token that is path-shaped (contains `/` or `\`, or ends with an `include_ext` extension) stays a violation when unresolvable, and a trailing sentence period no longer breaks resolution. The quote comparison now also strips mixed quote characters (`„…"`, `"…“`), so character-faithful quotes copied from PDFs/web pages match their sources.
