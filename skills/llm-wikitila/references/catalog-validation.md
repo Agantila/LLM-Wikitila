@@ -11,7 +11,7 @@ alone is not enough as proof of trust.
 2. **Passage presence** — does the top-1 result (full passages) carry the answer-bearing
    evidence (field `passage` = list of exact substrings)? For `passages[0]` (ADR-003) three
    metrics come with ADR-024: `top1_passage` (keyword in the full first passage, not only
-   the snippet), `top1_deckung` (mean share of question terms in `passages[0]`) and `knapp`
+   the snippet), `top1_deckung` (mean share of question terms occurring as words in `passages[0]`, stem prefix as in search) and `knapp`
    (cases whose two best BM25 chunks of the top-1 file differ by < 5 % — a rule could switch
    `passages[0]` without a real relevance difference).
 3. **Coverage** — are the expected files actually indexed (guard against silent scope loss)?
@@ -75,7 +75,9 @@ python3 <path>/validate_catalog.py --root . --catalog golden_catalog.jsonl [opti
   (compounds), not a threshold problem: add the term at the canonical place, not a looser gate.
 - `passage_widen` (opt-in) prepends neighbour chunks as context (`context: true`): the
   “evidence anywhere in the passages” share rises, while `passages[0]` — *the* evidence per
-  ADR-003 — can become a context chunk. Evaluate both numbers, not only the aggregate.
+  ADR-003 — can become a context chunk. Evaluate both numbers, not only the aggregate. The evidence
+  is then the first passage without `context: true` (the hit's `heading`/`snippet` belong to it);
+  the ADR-024 metrics measure that passage, so they are comparable with and without widening.
 - `term_coverage` is meaningless for navigation pages (links, no content): `cov = 0` on a
   list question is a metric property, not a ranking error. A navigation Top-1 is the right
   answer to “which pages exist for X?” — its links are the evidence.

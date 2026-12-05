@@ -72,7 +72,7 @@ Antwortfelder: `results` (Datei, `heading`, `passages` = Originalpassagen, `scor
 - **Vier Antwortstatus:** `belegt` · `widersprüchlich` (beide Werte mit Quellen und Auflösung nennen) · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt` („Im Repository nicht belastbar belegt“ — niemals „existiert nicht“).
 - **Abstention:** `nicht_belegt` bei leerem Ergebnis — und bei leerer Frage gar nicht erst fragen (Exit 2, ein Bedienfehler ist kein Antwortstatus). Die Suche verbindet Begriffe mit ODER und findet fast immer etwas: `belegt` heißt „ein Treffer passt zu einem Begriff“, nicht „die Frage ist beantwortet“. Bei `unmatched_terms` (Begriff unbekannt im gesamten Index), `top1_missing_terms` (Begriff fehlt im Top-1-Ergebnis, z. B. „pinterest“) und niedriger `term_coverage` selbst abstimmen: die Passage belegt dann nicht die Frage. Ist im Vault die Antwort-Tor-Regel eingeschaltet (`[rank] abstain_min_len`), sagt `trace.gate`, welcher unbekannte Begriff zu `nicht_belegt` führte.
 - **Flags:** `überholt durch …` → Nachfolger lesen; `kanonisch` → maßgebliche Quelle; `veraltet`/`Gültigkeit nicht bestätigt` → Gültigkeit offen lassen.
-- **`passages[0]` ist der Beleg (ADR-003):** Steht die Antwort nicht in der ersten Passage, erst die weiteren Passagen derselben Datei lesen und dann abstimmen — die richtige Datei mit der Antwort in einem anderen Abschnitt ist der häufige Fall. Chunks mit `context: true` sind Nachbar-Kontext (`passage_widen`), keine Treffer.
+- **`passages[0]` ist der Beleg (ADR-003):** Steht die Antwort nicht in der ersten Passage, erst die weiteren Passagen derselben Datei lesen und dann abstimmen — die richtige Datei mit der Antwort in einem anderen Abschnitt ist der häufige Fall. Chunks mit `context: true` sind Nachbar-Kontext (`passage_widen`), keine Treffer — mit `passage_widen` stehen sie in Dokumentreihenfolge vorn, der Beleg ist dann die erste Passage *ohne* `context: true`.
 - **Listenfragen:** Bei „Welche X gibt es?“ ist eine Navigations- oder Indexseite auf Rang 1 korrekt — ihre Links sind der Beleg, die Antwort steht in den verlinkten Seiten. `term_coverage` ist für Navigationsseiten strukturell nicht erreichbar und kein Ranking-Fehler.
 - **Register-Hebung ohne Texttreffer (ADR-023):** Eine kanonische Datei kann allein über das Register gehoben sein (`why` enthält `kanonisch (Thema im Register)`, `trace.authority` nennt den auslösenden Alias) — vor dem Zitieren prüfen, ob sie die Frage wirklich beantwortet.
 - **`score` ist ein RRF-Rangwert** — niemals als Confidence oder Prozentzahl ausgeben.
@@ -143,8 +143,9 @@ LLM-Wikitila — Such-, Schreib-, Prüf- und Datenschutzvertrag in diesem Ordner
   belegt nicht blind vertrauen: unmatched_terms, top1_missing_terms und term_coverage lesen;
   fehlt ein Begriff oder passt die Passage nicht zur Frage, selbst Abstention erklären.
   score ist ein RRF-Rangwert, keine Confidence.
-  passages[0] ist der Beleg (ADR-003): steht die Antwort nicht darin, erst die weiteren Passagen
-  derselben Datei lesen, dann abstimmen; Chunks mit context: true sind Nachbar-Kontext (passage_widen).
+  passages[0] ist der Beleg (ADR-003) — mit passage_widen die erste Passage ohne context: true
+  (Kontext-Chunks sind Nachbarn, keine Treffer); steht die Antwort nicht darin, erst die weiteren
+  Passagen derselben Datei lesen, dann abstimmen.
   Listenfragen („Welche X gibt es?“): Ein Navigations-/Index-Top-1 ist korrekt — seine Links sind der
   Beleg; term_coverage ist für Navigationsseiten bedeutungslos.
   Eine kanonische Datei kann ohne Texttreffer vom Register gehoben sein (why: „kanonisch (Thema im Register)“):

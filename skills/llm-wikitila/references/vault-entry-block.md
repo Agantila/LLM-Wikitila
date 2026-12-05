@@ -12,8 +12,9 @@ LLM-Wikitila — search, write, verification, and privacy contract in this folde
   Do not trust belegt blindly: read unmatched_terms, top1_missing_terms, and term_coverage;
   if a term is missing or the passage does not answer the question, explain the abstention yourself.
   score is an RRF rank value, not a confidence.
-  passages[0] is the evidence (ADR-003): if the answer is not in it, read the other passages of the
-  same file before abstaining; chunks marked context: true are neighbor context (passage_widen).
+  passages[0] is the evidence (ADR-003) — with passage_widen the first passage without context: true
+  (context chunks are neighbors, not hits); if the answer is not in it, read the other passages of
+  the same file before abstaining.
   List questions ("which X exist?"): a navigation/index Top-1 is correct — its links are the evidence;
   term_coverage is meaningless for navigation pages.
   A canonical file can be lifted by the register without a text hit (why: "kanonisch (Thema im Register)"):

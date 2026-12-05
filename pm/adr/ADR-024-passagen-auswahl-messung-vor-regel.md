@@ -14,7 +14,7 @@ Forces: any selection rule needs a signal available to the tool at runtime; rule
 
 1. **Measurement first, then a rule.** `validate_catalog.py` now reports the three metrics for every positive/authority case with a `passage` assertion (JSON key `passagen`, text report section 2):
    - **Belegquote** — `top1_passage`: the `passage` keyword occurs in the **full first passage** (`passages[0]` heading + body), not only in the 260-character snippet (`top1_snippet`).
-   - **Deckungsgrad** — `top1_deckung` (mean share of the question's tokens present in `passages[0]`) plus `deckung_unter_1` (cases below 1.0).
+   - **Deckungsgrad** — `top1_deckung` (mean share of the question's tokens present as words in `passages[0]`, with the search's stem-prefix rule; substrings do not count — tightened in the review on 2026-12-05) plus `deckung_unter_1` (cases below 1.0).
    - **Stabilität** — `knapp`: cases where the two best BM25 chunks of the top-1 file differ by less than 5 % (`KNAPP_SCHWELLE`) — a different selection rule could switch `passages[0]` without any real relevance difference. The report lists them.
    The owner measures on the own catalog (calibration/holdout split per AGENTS.md §6); the rule is chosen afterwards.
 2. **Candidate rules to compare after measurement:** (a) heading-match preference — prefer chunks whose heading carries query terms (a signal already in the index, no re-chunking); (b) a chunking change (smaller or section-aligned chunks — touches what `build` produces → mandatory `INDEX_FORMAT` bump per ADR-006); (c) keep selection and raise `passage_widen` visibility (docs/agent prompt recommend the opt-in for answer-critical vaults).
@@ -31,3 +31,6 @@ Forces: any selection rule needs a signal available to the tool at runtime; rule
 - The search path is unchanged; what changed is the measurement: three new fields inside `passagen` (JSON top-level keys and gate criteria untouched — `TestJsonContract`/`TestMessung050` hold the key sets).
 - If (b) wins later: `INDEX_FORMAT` bump + full rebuild signal (ADR-006/ADR-015) and a migration note.
 - Binding now: the three-metric requirement, the no-reordering constraint, and the rule candidates as the decision space for the follow-up decision after the owner measurement.
+
+## Addendum 2026-12-05 (review)
+Belegquote and Deckungsgrad measure the **evidence passage**: the first passage without `context: true` (`validate_catalog.beleg_passage`). With the default `passage_widen = 0` this is `passages[0]`; with widening, neighbour chunks precede the hit in document order and are not part of the selection being measured. Belegquote uses the same exact-substring rule as `top1_snippet`/`top1_voll` (it was case-insensitive before, so it could exceed `top1_voll`). Deckungsgrad counts whole words with the search's stem-prefix rule; substrings no longer count. The vault entry block states the same evidence rule for agents (ADR-025).

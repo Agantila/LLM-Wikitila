@@ -2024,6 +2024,17 @@ class TestMessung050(unittest.TestCase):
         j = json.loads(subprocess.run(vc + [kat, "--json"], capture_output=True, encoding="utf-8").stdout)
         self.assertEqual(len(j["passagen"]["knapp"]), 1)
         self.assertEqual(j["passagen"]["knapp"][0]["top1"], "doku/knapp.md")
+        # Deckungsgrad zählt Wörter, keine Teilstrings ("rot" steckt nicht in "Brot"); Stamm-Präfix wie die
+        # Suche (ab 7 Zeichen), Unicode-Normalform egal (NFD-Umlaut im Text deckt den NFC-Begriff).
+        self.assertEqual(VC.frage_deckung(["rot", "farbe"], "Das Brot hat eine Farbe", True), 0.5)
+        self.assertEqual(VC.frage_deckung(["zylinderlager"], "Zylinderlagern", True), 1.0)
+        self.assertEqual(VC.frage_deckung(["zylinderlager"], "Zylinderlagern", False), 0.0)
+        self.assertEqual(VC.frage_deckung(["müller"], "Herr Mu\u0308ller", True), 1.0)
+        # Beleg-Passage = erste ohne context: true (mit passage_widen stehen Nachbarn davor), sonst passages[0].
+        treffer = {"passages": [{"heading": "N", "body": "Nachbar", "context": True}, {"heading": "T", "body": "Treffer"}]}
+        self.assertEqual(VC.beleg_passage(treffer)["body"], "Treffer")
+        self.assertEqual(VC.beleg_passage({"passages": [{"heading": "A", "body": "a"}]})["body"], "a")
+        self.assertEqual(VC.beleg_passage({"passages": []}), {})
 
     def test_ziele_gehoeren_zum_vault(self):
         """Bisher scheiterte das Gate an jedem verfehlten Fall und war auf einem großen Vault unbrauchbar.
@@ -3473,11 +3484,14 @@ class TestInspectAndOnboarding(unittest.TestCase):
         passages[0] als Beleg, Navigationsseiten bei Listenfragen, Register-Hebung ohne Texttreffer,
         Verweisform für Zitate und die passages[0]-Messgrößen im Katalogreport."""
         pflicht = {
-            "skills/llm-wikitila/SKILL.md": ("passages[0]", "top1_passage", "navigation"),
+            "skills/llm-wikitila/SKILL.md": ("passages[0]", "top1_passage", "navigation", "without `context: true`"),
             "skills/llm-wikitila/references/onboarding-and-upgrade.md": ("passages[0]", "top1_passage", "aliases"),
-            "skills/llm-wikitila/references/vault-entry-block.md": ("passages[0]", "[[wikilink]]", "navigation"),
-            "docs/agentic-setup.en.md": ("passages[0]", "[[wikilink]]", "navigation", "top1_passage"),
-            "docs/agentic-setup.de.md": ("passages[0]", "[[wikilink]]", "Navigationsseite", "top1_passage"),
+            "skills/llm-wikitila/references/vault-entry-block.md": ("passages[0]", "[[wikilink]]", "navigation",
+                                                                     "first passage without context: true"),
+            "docs/agentic-setup.en.md": ("passages[0]", "[[wikilink]]", "navigation", "top1_passage",
+                                         "first passage without context: true"),
+            "docs/agentic-setup.de.md": ("passages[0]", "[[wikilink]]", "Navigationsseite", "top1_passage",
+                                         "erste Passage ohne context: true"),
         }
         for rel, tokens in pflicht.items():
             text = (HERE / rel).read_text(encoding="utf-8")

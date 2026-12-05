@@ -28,3 +28,4 @@ Eine Zeile pro Eintrag. Format und Regeln: `AGENTS.md` Abschnitt 5.
 - [Sub-Agents: Spuren mit Dateibesitz](sub-agenten-spuren-mit-dateibesitz.md) — getrennte Dateirechte, Worktrees, jeden Diff selbst lesen
 - [Statistik-Zahlen nicht in Instruktionen](statistik-zahlen-nicht-in-instruktionen.md) — verweisbasiert lösen; Regel steht seit 0.7.0 im Eintrittsblock, AGENTS.md §6 und Metaprompt (B-062)
 - [os.walk folgt Windows-Junctions](os-walk-folgt-windows-junctions.md) — jeder Walk prüft `ist_junction()`, sonst Inhalte von außerhalb des Ordners und Schleifen (ADR-004)
+- [Graphify-Ignore: nur ganze Kommentarzeilen](graphify-ignore-nur-ganze-kommentarzeilen.md) — Scope-Regeln aus Wikitilas Walks erreichen Graphifys detect() nicht automatisch

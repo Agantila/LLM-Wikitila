@@ -384,16 +384,22 @@ def ist_local_only(rel: str, fm: dict | None, cfg: dict) -> bool:
 
 
 # ---------- Ignore (gitignore-light) ----------
+def ignore_muster(line: str) -> str:
+    """Eine Zeile der Ignore-Datei als Muster, "" für Leer- und Kommentarzeilen (B-091).
+    Kommentare: ganze Zeile mit '#' sowie Inline-Kommentar ab Leerzeichen/Tab + '#'.
+    Ein '#' ohne Leerzeichen davor bleibt Teil des Musters (z. B. "notizen/#laufend.md").
+    Dieselbe Regel gilt für den Graphen (`wikitila_graph.detect_docs`), damit ein Scope bleibt (ADR-011)."""
+    line = re.split(r"\s+#", line, maxsplit=1)[0].strip()
+    return "" if not line or line.startswith("#") else line
+
+
 def load_ignore(root: Path, cfg: dict) -> list[str]:
     pats = list(cfg["corpus"]["extra_ignore"])
     f = root / cfg["corpus"]["ignore_file"]
     if f.exists():
         for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
-            # Kommentare: ganze Zeile mit '#' sowie Inline-Kommentar ab Leerzeichen/'#'.
-            # Ein '#' ohne Leerzeichen davor bleibt Teil des Musters (z. B. "notizen/#laufend.md").
-            line = re.split(r"\s+#", line, maxsplit=1)[0].strip()
-            if line and not line.startswith("#"):
-                pats.append(line)
+            if pat := ignore_muster(line):
+                pats.append(pat)
     return pats
 
 

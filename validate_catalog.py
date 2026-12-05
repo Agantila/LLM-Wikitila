@@ -42,7 +42,7 @@ Konfiguration trotzdem einen Treffer liefern, ist kein Gate-Kriterium (ADR-005).
 
 from __future__ import annotations
 
-import argparse, json, random, sys, time, unicodedata
+import argparse, json, random, re, sys, time, unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -255,6 +255,30 @@ def knapper_abstand(c, cfg, q: str, path: str) -> bool:
         return False
 
 
+def beleg_passage(treffer: dict) -> dict:
+    """Die Beleg-Passage eines Treffers (ADR-003/ADR-024): die erste Passage ohne `context: true`.
+    Bei der Vorgabe (`passage_widen = 0`) ist das `passages[0]`; mit `passage_widen` stehen Nachbar-Chunks
+    in Dokumentreihenfolge davor und gehören nicht zur Auswahl, die die Messgrößen bewerten."""
+    passagen = treffer.get("passages") or []
+    return next((p for p in passagen if not p.get("context")), passagen[0] if passagen else {})
+
+
+def frage_deckung(qt: list[str], text: str, stem: bool) -> float:
+    """Deckungsgrad (ADR-024): Anteil der Frage-Begriffe, die in `text` als Wort vorkommen — mit derselben
+    Stamm-Präfix-Regel wie die Suche (`fts_query`: ab 7 Zeichen ohne die letzten zwei). Ein Teilstring
+    zählt nicht ("rot" steckt nicht in "Brot"), sonst würde die Deckung überschätzt."""
+    if not qt:
+        return 1.0
+    woerter = set(re.findall(r"\w+", W.EX.normalize_text(text).lower()))
+
+    def drin(t: str) -> bool:
+        if t in woerter:
+            return True
+        return stem and len(t) >= 7 and any(w.startswith(t[:-2]) for w in woerter)
+
+    return sum(1 for t in qt if drin(t)) / len(qt)
+
+
 def messen(c, cfg, gold: list[dict], a) -> dict:
     """Misst den Katalog und liefert alle Werte in einem Objekt (Grundlage für Text- und JSON-Bericht)."""
     indexed = {p for (p,) in c.execute("select path from files")}
@@ -263,6 +287,7 @@ def messen(c, cfg, gold: list[dict], a) -> dict:
     p_passage0 = deckung_unter_1 = 0
     deckungen: list[float] = []
     knapp: list[dict] = []
+    stem_prefix = bool((cfg.get("rank") or {}).get("stem_prefix", True))
     cov_total = cov_da = 0
     cov_fehlend = []
     n_total = n_fp = n_signal = n_cov = 0
@@ -310,12 +335,12 @@ def messen(c, cfg, gold: list[dict], a) -> dict:
                     passagen_fehlend.append({"q": g["q"], "passage": g["passage"], "top1": res[0]["path"] if res else "-"})
                 # ADR-024 (E2): die drei Messgrößen, mit denen eine Auswahlregel für passages[0] erst
                 # belastbar entschieden werden kann.
-                erste = (res[0].get("passages") or [{}])[0] if res else {}
-                erster_text = (erste.get("heading", "") + " " + erste.get("body", "")).lower()
-                p_passage0 += any(kw.lower() in erster_text for kw in g["passage"])   # Belegquote
+                erste = beleg_passage(res[0]) if res else {}
+                erster_text = erste.get("heading", "") + " " + erste.get("body", "")
+                p_passage0 += any(kw in erster_text for kw in g["passage"])           # Belegquote (exakt wie top1_voll)
                 qt = W.tokens(g["q"])
                 if qt:
-                    deckung = sum(1 for t in qt if t in erster_text) / len(qt)       # Deckungsgrad
+                    deckung = frage_deckung(qt, erster_text, stem_prefix)            # Deckungsgrad
                     deckungen.append(deckung)
                     deckung_unter_1 += deckung < 1.0
                 if res and knapper_abstand(c, cfg, g["q"], res[0]["path"]):           # Stabilität

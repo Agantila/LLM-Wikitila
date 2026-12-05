@@ -72,7 +72,7 @@ Answer fields: `results` (file, `heading`, `passages` = original passages, `scor
 - **Four answer statuses:** `belegt` · `widersprüchlich` (name both values with sources and resolution) · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt` ("not reliably evidenced in the repository" — never "does not exist").
 - **Abstention:** `nicht_belegt` on an empty result — and never ask an empty question in the first place (exit 2, a usage error is not an answer status). Search joins terms with OR and almost always finds something: `belegt` means „a hit matches one term“, not „the question is answered“. With `unmatched_terms` (term unknown to the whole index), `top1_missing_terms` (term missing from the top-1 result, e.g. "pinterest") and low `term_coverage`, abstain yourself: the passage then does not support the question. If the vault has the answer gate rule switched on (`[rank] abstain_min_len`), `trace.gate` names the unknown term that led to `nicht_belegt`.
 - **Flags:** `überholt durch …` → read the successor; `kanonisch` → authoritative source; `veraltet`/`Gültigkeit nicht bestätigt` → leave validity open.
-- **`passages[0]` is the evidence (ADR-003):** if the answer is not in the first passage, read the other passages of the same file before abstaining — the right file with the answer in another section is the common case. Chunks marked `context: true` are neighbor context (`passage_widen`), not hits.
+- **`passages[0]` is the evidence (ADR-003):** if the answer is not in the first passage, read the other passages of the same file before abstaining — the right file with the answer in another section is the common case. Chunks marked `context: true` are neighbor context (`passage_widen`), not hits — with `passage_widen` on they come first in document order, so the evidence is the first passage *without* `context: true`.
 - **List questions:** on "which X exist?" a navigation or index page on rank 1 is correct — its links are the evidence, the answer lives in the linked pages. `term_coverage` is structurally unreachable for navigation pages and not a ranking error.
 - **Register lift without text hit (ADR-023):** a canonical file can be lifted by the register alone (`why` contains `kanonisch (Thema im Register)`, `trace.authority` names the triggering alias) — check that it actually answers the question before quoting it.
 - **`score` is an RRF rank value** — never present it as confidence or a percentage.
@@ -143,8 +143,9 @@ LLM-Wikitila — search, write, verification, and privacy contract in this folde
   Do not trust belegt blindly: read unmatched_terms, top1_missing_terms, and term_coverage;
   if a term is missing or the passage does not answer the question, explain the abstention yourself.
   score is an RRF rank value, not a confidence.
-  passages[0] is the evidence (ADR-003): if the answer is not in it, read the other passages of the
-  same file before abstaining; chunks marked context: true are neighbor context (passage_widen).
+  passages[0] is the evidence (ADR-003) — with passage_widen the first passage without context: true
+  (context chunks are neighbors, not hits); if the answer is not in it, read the other passages of
+  the same file before abstaining.
   List questions ("which X exist?"): a navigation/index Top-1 is correct — its links are the evidence;
   term_coverage is meaningless for navigation pages.
   A canonical file can be lifted by the register without a text hit (why: "kanonisch (Thema im Register)"):

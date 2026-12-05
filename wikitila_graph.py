@@ -458,8 +458,36 @@ def to_graphify(rel: str, title: str, res: dict) -> dict:
     return {"nodes": nodes, "edges": edges, "hyperedges": []}
 
 
+def _ignore_kommentare_wie_index(D) -> None:
+    """Graphifys `.graphifyignore`-Leser verwirft nur ganze Kommentarzeilen; `copilot/  # Notiz` bliebe
+    dort ein Muster, das nie trifft — der Graph hätte einen anderen Scope als der Index (ADR-011, B-091).
+    Die geladenen Muster laufen deshalb durch dieselbe Regel wie `load_ignore` (`W.ignore_muster`).
+    Fehlt die interne Funktion (andere Graphify-Version), bleibt alles wie es ist."""
+    import wikitila as W
+    orig = getattr(D, "_load_graphifyignore", None)
+    if not callable(orig) or getattr(orig, "_wikitila_kommentare", False):
+        return
+
+    def laden(*args, **kwargs):
+        out = []
+        for eintrag in orig(*args, **kwargs):
+            if isinstance(eintrag, tuple) and len(eintrag) == 2 and isinstance(eintrag[1], str):
+                if pat := W.ignore_muster(eintrag[1]):
+                    out.append((eintrag[0], pat))
+            elif isinstance(eintrag, str):
+                if pat := W.ignore_muster(eintrag):
+                    out.append(pat)
+            else:
+                out.append(eintrag)
+        return out
+
+    laden._wikitila_kommentare = True
+    D._load_graphifyignore = laden
+
+
 def detect_docs(streng: bool = False) -> dict:
     import graphify.detect as D
+    _ignore_kommentare_wie_index(D)
     if streng:
         # Cloud-Backend: Graphifys strenge Regel gilt (Dateien mit token, secret, password, credential im
         # Namen bleiben draußen). Was extrahiert wird, verlässt den Rechner; der Inhalt wird nicht geprüft.
