@@ -45,6 +45,8 @@ python3 wikitila.py --root /path/to/project-folder lint --all         # frontmat
 
 Every answer carries `answer_status` (`belegt` · `widersprüchlich` · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt`), flags such as `kanonisch` / `überholt durch` / `veraltet`, the original passages (`passages`), plus a coverage grade (`term_coverage`/`uncovered`) and a `trace`.
 
+The evidence is the hit's passage (`passages[0]`; with `passage_widen` the first passage without `context: true`). The optional graph only boosts existing text hits — it is no fallback and never evidence: on `nicht_belegt` agents rephrase with corpus words, try `rg`, and use `graphify explain`/`path` for candidate files only ([agentic setup](docs/agentic-setup.en.md)).
+
 ## Installation
 
 For humans: [docs/installation.en.md](docs/installation.en.md) — prerequisites, step by step, troubleshooting.
@@ -85,7 +87,7 @@ LLM-Wikitila/
 
 ## Architecture overview
 
-![LLM-Wikitila v0.7.0 architecture — deterministic core, write verification gate, and cloud boundary](diagrams/architecture-overview.png)
+![LLM-Wikitila v0.7.3 architecture — deterministic core, write verification gate, and cloud boundary](diagrams/architecture-overview.png)
 
 Interactive HTML source: [diagrams/architecture-overview.html](diagrams/architecture-overview.html) · Vector export: [diagrams/architecture-overview.svg](diagrams/architecture-overview.svg). Component details: [docs/architecture.en.md](docs/architecture.en.md).
 

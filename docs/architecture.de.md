@@ -2,7 +2,7 @@
 
 LLM-Wikitila ist ein **lokaler, evidenzorientierter Hybrid**: deterministische Volltextsuche + Authority-/Freshness-Auflösung + optionaler Wissensgraph. Alle Komponenten laufen lokal, ohne Dienst und ohne Modell im Laufzeitpfad der Suche.
 
-![LLM-Wikitila v0.7.0 Architektur — deterministischer Kern, Schreib-Belegprüfung und Cloud-Grenze](../diagrams/architecture-overview.png)
+![LLM-Wikitila v0.7.3 Architektur — deterministischer Kern, Schreib-Belegprüfung und Cloud-Grenze](../diagrams/architecture-overview.png)
 
 *Architektur-Übersicht: interaktives HTML [diagrams/architecture-overview.html](../diagrams/architecture-overview.html), Vektor-Export [diagrams/architecture-overview.svg](../diagrams/architecture-overview.svg).*
 
@@ -14,7 +14,7 @@ LLM-Wikitila ist ein **lokaler, evidenzorientierter Hybrid**: deterministische V
 | **Office-Extraktion** | direkte Textextraktion (ADR-013, ADR-019) | `wikitila_extract.py`: `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf` (plus Opt-in `.html`/`.htm`) nur Standardbibliothek; `.pdf` optional über `pypdf`; Rohbyte-Hashing |
 | **Dateiname** | Identifier auffindbar (ADR-Nummern u. ä.) | Dateinamen-Stamm wird mitindexiert + kleiner Booster |
 | **Link-Graph** | deterministische Verknüpfungen | Dateinamen (inkl. Office), Wikilinks, Markdown-Links, ADR-Nummern — inkrementell ohne LLM (B-011) |
-| **Entitätsgraph** | kleiner Ranking-Booster | Graphify-Entitäten (Dokument → Entität), Gewicht 0,05 |
+| **Entitätsgraph** | kleiner Ranking-Booster | Graphify-Entitäten (Dokument → Entität), Gewicht 0,05 — erweitert nur die besten Text-Treffer (`graph_top`); ohne Text-Treffer trägt er nichts bei, er ist also kein Rückfall |
 | **Authority-Register** | kanonische Quelle, Ablösung, Gültigkeit | `authority_register.json` (Owner-geführt) |
 | **Antwort-Tor** | vier Antwortstatus + Abstention-Signale | modellfrei, deterministisch (inkl. abgelaufenes `stale_after` → `belegt_gueltigkeit_unbestaetigt`, ADR-019) |
 | **Source-Manifest** | Coverage-Report | `manifest` → `.wikitila/source_manifest.json` |

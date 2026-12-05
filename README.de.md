@@ -45,6 +45,8 @@ python3 wikitila.py --root /pfad/zum/projekt-ordner lint --all          # Frontm
 
 Jede Antwort trägt `answer_status` (`belegt` · `widersprüchlich` · `belegt_gueltigkeit_unbestaetigt` · `nicht_belegt`), Flags wie `kanonisch` / `überholt durch` / `veraltet`, die Originalpassagen (`passages`) sowie eine Coverage-Note (`term_coverage`/`uncovered`) und einen `trace`.
 
+Der Beleg ist die Passage des Treffers (`passages[0]`; mit `passage_widen` die erste Passage ohne `context: true`). Der optionale Graph verstärkt nur vorhandene Text-Treffer — er ist kein Rückfall und nie Beleg: Bei `nicht_belegt` formulieren Agenten mit Wörtern aus dem Korpus um, versuchen `rg` und nutzen `graphify explain`/`path` nur für Kandidaten-Dateien ([agentische Einrichtung](docs/agentic-setup.de.md)).
+
 ## Installation
 
 Für Menschen: [docs/installation.de.md](docs/installation.de.md) — Voraussetzungen, Schritt für Schritt, Fehlerbehebung.
@@ -85,7 +87,7 @@ LLM-Wikitila/
 
 ## Architektur-Übersicht
 
-![LLM-Wikitila v0.7.0 Architektur — deterministischer Kern, Schreib-Belegprüfung und Cloud-Grenze](diagrams/architecture-overview.png)
+![LLM-Wikitila v0.7.3 Architektur — deterministischer Kern, Schreib-Belegprüfung und Cloud-Grenze](diagrams/architecture-overview.png)
 
 Interaktive HTML-Quelle: [diagrams/architecture-overview.html](diagrams/architecture-overview.html) · Vektor-Export: [diagrams/architecture-overview.svg](diagrams/architecture-overview.svg). Beschreibung der Komponenten: [docs/architecture.de.md](docs/architecture.de.md).
 

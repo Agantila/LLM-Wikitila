@@ -6,6 +6,7 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ### Documentation
 - **Fallback ladder on `nicht_belegt` (ADR-025 addendum, B-114).** Inside `search` the graph only expands the top text hits (links and shared entities); with no text hit it contributes nothing, so it is no fallback — and the instructions named no next step. The vault entry block, `docs/agentic-setup.{en,de}.md`, `docs/operations.{en,de}.md` and `SKILL.md` now give one order: rephrase with corpus words (`unmatched_terms`, `coverage`) → `rg -i` → `graphify explain`/`path` for candidate files → abstain; a graph result is never evidence. A tool-side graph hint is tracked as B-115.
+- **README, docs and architecture diagram synced to 0.7.3.** `README.{md,de.md}` state which passage is the evidence and that the graph only boosts existing text hits (no fallback, never evidence); `docs/architecture.{en,de}.md` say the same in the component table; `docs/benefits.{en,de}.md` gain item 10 (verification without false alarms, measurable evidence passage, fallback ladder). `diagrams/architecture-overview.{html,svg,png}` (diagram-design skill): version v0.7.3, `inspect` in the ops node, graph edge relabelled `TEXT-HIT BOOST`, and one editorial callout — the graph boosts text hits only and names candidates, never evidence.
 
 ## [0.7.2] — 2026-12-05
 
