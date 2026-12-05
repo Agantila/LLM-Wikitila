@@ -2,7 +2,7 @@
 
 LLM-Wikitila is a **local, evidence-oriented hybrid**: deterministic full-text search + authority/freshness resolution + an optional knowledge graph. Every component runs locally, without a service and without a model in the search runtime path.
 
-![LLM-Wikitila v0.7.0 architecture — deterministic core, write verification gate, and cloud boundary](../diagrams/architecture-overview.png)
+![LLM-Wikitila v0.7.3 architecture — deterministic core, write verification gate, and cloud boundary](../diagrams/architecture-overview.png)
 
 *Architecture overview: interactive HTML [diagrams/architecture-overview.html](../diagrams/architecture-overview.html), vector export [diagrams/architecture-overview.svg](../diagrams/architecture-overview.svg).*
 
@@ -14,7 +14,7 @@ LLM-Wikitila is a **local, evidence-oriented hybrid**: deterministic full-text s
 | **Office extraction** | direct text extraction (ADR-013, ADR-019) | `wikitila_extract.py`: `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.csv`, `.tsv`, `.rtf` (plus opt-in `.html`/`.htm`) pure standard library; `.pdf` optional via `pypdf`; raw-byte hashing |
 | **Filename** | Makes identifiers findable (ADR numbers etc.) | Filename stem is indexed + small boost |
 | **Link graph** | Deterministic links | Filenames (including Office), wikilinks, Markdown links, ADR numbers — incremental, no LLM (B-011) |
-| **Entity graph** | Small ranking boost | Graphify entities (document → entity), weight 0.05 |
+| **Entity graph** | Small ranking boost | Graphify entities (document → entity), weight 0.05 — expands only the top text hits (`graph_top`); with no text hit it adds nothing, so it is no fallback |
 | **Authority register** | Canonical source, supersession, validity | `authority_register.json` (owner-curated) |
 | **Answer gate** | Four answer statuses + abstention signals | model-free, deterministic (including expired `stale_after` → `belegt_gueltigkeit_unbestaetigt`, ADR-019) |
 | **Source manifest** | Coverage report | `manifest` → `.wikitila/source_manifest.json` |
