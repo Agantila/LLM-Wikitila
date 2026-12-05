@@ -4,6 +4,10 @@ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen 
 
 ## [Unreleased]
 
+## [0.7.4] — 2026-12-05
+
+Fix release from the owner measurement of B-099 (PR #21, ADR-024 addendum). No `INDEX_FORMAT` bump — existing indexes stay valid. Vaults should refresh the entry block from `skills/llm-wikitila/references/vault-entry-block.md` (owner approval): the evidence-passage line changed.
+
 ### Fixed
 - **Evidence passage under `passage_widen` (B-099 finding).** With widening, up to three hit chunks and their neighbors appear in document order, so the rule "first passage without `context: true`" (catalog metrics, vault entry block, docs since 0.7.2) could pick a secondary hit — 4 of 27 cases on the owner catalog. `validate_catalog.beleg_passage` now returns the passage the hit's `heading` and `snippet` belong to, and the entry block, `docs/agentic-setup.{en,de}.md`, `docs/validation.{en,de}.md`, `README.{md,de.md}`, `SKILL.md` and the skill reference state that rule. Belegquote is now invariant under widening (9/27 with and without on the owner catalog). Test covers a primary hit behind a secondary one.
 
